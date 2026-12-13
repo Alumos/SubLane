@@ -36,6 +36,8 @@ type EgressTrace struct {
 // EgressReport summarizes one dual-probe (proxied vs direct) egress verification result.
 type EgressReport struct {
 	ProxyKey        string      `json:"proxy_key"`
+	ProxyID         string      `json:"proxy_id,omitempty"`
+	ProxyName       string      `json:"proxy_name,omitempty"`
 	ProxyConfigured bool        `json:"proxy_configured"`
 	Direct          EgressTrace `json:"direct"`
 	Proxied         EgressTrace `json:"proxied"`

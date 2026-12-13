@@ -16,7 +16,7 @@ const selectClass =
 
 function parseRegions(raw: string): string[] {
   return raw
-    .split(',')
+    .split(/[,\uFF0C\s]+/)
     .map((s) => s.trim().toUpperCase())
     .filter(Boolean)
 }
@@ -363,12 +363,15 @@ export function ClaudeAntiBanSettings({ userID }: { userID: number }) {
             <div className="space-y-1.5">
               {reports.map((rep) => (
                 <div
-                  key={rep.proxy_key}
+                  key={rep.proxy_id || rep.proxy_key}
                   className="flex flex-wrap items-center justify-between gap-2 font-mono"
                 >
                   <span className="truncate text-muted-foreground">
-                    {rep.proxy_key === 'direct' ? 'direct' : 'proxy'} ·{' '}
-                    {rep.observed.ip || '-'} ({rep.observed.loc || '?'}/
+                    {rep.proxy_name ||
+                      (rep.proxy_key === 'direct'
+                        ? 'direct (VPS)'
+                        : 'proxy')}{' '}
+                    · {rep.observed.ip || '-'} ({rep.observed.loc || '?'}/
                     {rep.observed.colo || '?'})
                   </span>
                   <span

@@ -329,7 +329,7 @@ func (s *Service) SetClaudeAntiBan(ctx context.Context, cfg ClaudeAntiBanConfig)
 	}); err != nil {
 		return ClaudeAntiBanConfig{}, err
 	}
-	if err := audit.Record(ctx, q, "settings.claude_antiban", "settings", s.claudeAntiBanSettingKey()); err != nil {
+	if err := audit.Record(ctx, q, "settings.update", "settings", "claude_antiban"); err != nil {
 		return ClaudeAntiBanConfig{}, err
 	}
 	if err := tx.Commit(); err != nil {

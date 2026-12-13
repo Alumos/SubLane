@@ -275,7 +275,26 @@ func (s *Service) CountTokens(ctx context.Context, userID, groupID int64, raw []
 	if err != nil {
 		return nil, err
 	}
-	resp, err := s.provider.CountTokens(ctx, credential, raw, headers)
+	seenVer := upstream.ExtractClaudeClientVersion(headers.Get("User-Agent"))
+	pinnedVer, _ := s.accounts.PinClaudeCCVersion(ctx, candidate, seenVer)
+	if pinnedVer == "" {
+		pinnedVer = credential.Profile.CCVersion
+	}
+	deviceID, _, _ := s.accounts.ResolveClaudeDeviceID(ctx, credential)
+	keySeed := fmt.Sprintf("user:%d:group:%d", userID, groupID)
+	sid, _ := upstream.ResolveClaudeSessionID(nil, headers, raw, keySeed, candidate, antiBan.SessionIDTTLSec)
+	countCtx := upstream.WithClaudeExecution(ctx, upstream.ClaudeExecutionOptions{
+		Config:        antiBan,
+		KeySeed:       keySeed,
+		KeyMode:       antiBan.DefaultKeyMode,
+		PinnedVersion: pinnedVer,
+		DeviceID:      deviceID,
+		AccountUUID:   accounts.ClaudeAccountUUID(credential),
+		AccountID:     candidate,
+		SessionID:     sid,
+		IsSubagent:    headers.Get("X-Claude-Code-Parent-Agent-Id") != "",
+	})
+	resp, err := s.provider.CountTokens(countCtx, credential, raw, headers)
 	if err != nil {
 		return nil, err
 	}
@@ -285,7 +304,7 @@ func (s *Service) CountTokens(ctx context.Context, userID, groupID int64, raw []
 		if err != nil {
 			return nil, err
 		}
-		resp, err = s.provider.CountTokens(ctx, credential, raw, headers)
+		resp, err = s.provider.CountTokens(countCtx, credential, raw, headers)
 		if err != nil {
 			return nil, err
 		}
