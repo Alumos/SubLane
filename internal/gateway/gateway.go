@@ -153,9 +153,19 @@ func (s *Service) prepareClaudeEgressBlocks(ctx context.Context) map[string]erro
 	return blocked
 }
 
-// checkClaudeAccountEgress enforces the workspace egress guard & custom allowed-region allowlist
-// for a Claude account before dispatching any upstream traffic.
+// checkClaudeAccountEgress evaluates the cached workspace egress guard verdict (used during
+// selection filtering to avoid probing unselected accounts).
 func (s *Service) checkClaudeAccountEgress(ctx context.Context, accountID, proxyID string) error {
+	return s.claudeAccountEgress(ctx, accountID, proxyID, false)
+}
+
+// verifyClaudeAccountEgress runs a real-time pre-flight /cdn-cgi/trace check when the cached
+// verdict is missing or stale, blocking the session before any credentials or payload leave SubLane.
+func (s *Service) verifyClaudeAccountEgress(ctx context.Context, accountID, proxyID string) error {
+	return s.claudeAccountEgress(ctx, accountID, proxyID, true)
+}
+
+func (s *Service) claudeAccountEgress(ctx context.Context, accountID, proxyID string, live bool) error {
 	if s.provider == nil || s.provider.EgressGuard() == nil {
 		return nil
 	}
@@ -165,7 +175,17 @@ func (s *Service) checkClaudeAccountEgress(ctx context.Context, accountID, proxy
 	}
 	proxyURL := ""
 	if proxyID != "" {
-		if resolved, err := s.accounts.ProxyURL(ctx, proxyID); err == nil {
+		resolved, pErr := s.accounts.ProxyURL(ctx, proxyID)
+		if pErr != nil {
+			if live && antiBan.EgressGuardMode == "block" {
+				return &upstream.ClaudeGuardError{
+					Status:  http.StatusServiceUnavailable,
+					Code:    "egress_blocked",
+					Message: "Upstream traffic blocked by egress guard: bound proxy could not be started or resolved.",
+					Detail:  pErr.Error(),
+				}
+			}
+		} else {
 			proxyURL = resolved
 		}
 	}
@@ -173,7 +193,11 @@ func (s *Service) checkClaudeAccountEgress(ctx context.Context, accountID, proxy
 	if fp, err := s.accounts.Fingerprint(ctx, accountID); err == nil {
 		profile = fp.Profile
 	}
-	return s.provider.EgressGuard().Check(upstream.EgressProxyKey(proxyURL), antiBan, profile)
+	key := upstream.EgressProxyKey(proxyURL)
+	if live {
+		return s.provider.EgressGuard().EnsureFreshCheck(ctx, key, proxyURL, antiBan, profile)
+	}
+	return s.provider.EgressGuard().Check(key, antiBan, profile)
 }
 
 // CountTokens forwards POST /v1/messages/count_tokens to a healthy Claude account in the caller's
@@ -234,7 +258,7 @@ func (s *Service) CountTokens(ctx context.Context, userID, groupID int64, raw []
 		if row.ProxyID != nil {
 			proxyID = *row.ProxyID
 		}
-		if err := s.checkClaudeAccountEgress(ctx, row.ID, proxyID); err != nil {
+		if err := s.verifyClaudeAccountEgress(ctx, row.ID, proxyID); err != nil {
 			egressErr = err
 			continue
 		}
@@ -411,8 +435,10 @@ func (s *Service) Open(ctx context.Context, userID, groupID int64, raw []byte, h
 	failover := newQuotaFailover(input, kind)
 	ctx = withQuotaFailover(ctx, failover)
 	id, digest, err := s.leaseAccount(ctx, entry, session, provider, model, kind, affinity, reviewParentThread(input, headers, model, kind))
+	var leasedAccount accounts.Account
 	if id != "" {
 		if account, lookupErr := s.accounts.Get(ctx, id); lookupErr == nil {
+			leasedAccount = account
 			entry.record.Provider = account.Provider
 		} else if err == nil {
 			err = lookupErr
@@ -420,6 +446,12 @@ func (s *Service) Open(ctx context.Context, userID, groupID int64, raw []byte, h
 	}
 	if err != nil {
 		return nil, err
+	}
+	if leasedAccount.Provider == "claude" {
+		if egressErr := s.verifyClaudeAccountEgress(ctx, id, leasedAccount.ProxyID); egressErr != nil {
+			logging.From(ctx).Warn("claude pre-flight egress check blocked session", "account_id", id, "error", egressErr)
+			return nil, egressErr
+		}
 	}
 	// The first native client pins the account's fingerprint; later clients on any machine reuse it.
 	if profile, ok := accounts.ObservedProfile(entry.record.Provider, headers); ok {
@@ -573,6 +605,11 @@ func drainingUpstreamContext(clientCtx, runCtx context.Context, grace time.Durat
 // Account reads share the same refresh owner and stale-token rejection rules as forwarding.
 func readAccount[T any](ctx context.Context, s *Service, id string, read func(context.Context, accounts.Credential) (T, error)) (T, error) {
 	var empty T
+	if account, lookupErr := s.accounts.Get(ctx, id); lookupErr == nil && account.Provider == "claude" {
+		if err := s.verifyClaudeAccountEgress(ctx, id, account.ProxyID); err != nil {
+			return empty, err
+		}
+	}
 	credential, err := s.accounts.Prepare(ctx, id, s.provider.Refresh)
 	if err != nil {
 		return empty, err

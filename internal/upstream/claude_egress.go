@@ -14,9 +14,11 @@ import (
 )
 
 const (
-	DefaultEgressProbeURL = "https://api.anthropic.com/cdn-cgi/trace"
-	egressProbeTimeout    = 8 * time.Second
-	egressRecheckInterval = 5 * time.Minute
+	DefaultEgressProbeURL     = "https://api.anthropic.com/cdn-cgi/trace"
+	egressProbeTimeout        = 8 * time.Second
+	egressRecheckInterval     = 5 * time.Minute
+	egressPreflightOKMaxAge   = 30 * time.Second
+	egressPreflightFailMaxAge = 5 * time.Second
 )
 
 // EgressTrace holds fields parsed from Cloudflare's /cdn-cgi/trace response.
@@ -90,18 +92,13 @@ func EvaluateEgressVerdict(r EgressReport, lastIP string, allowedRegions, blocke
 		if out.Proxied.OK {
 			out.Observed = out.Proxied
 			out.Conclusive = true
-		} else if len(allowedRegions) > 0 {
-			// When strict region allowlisting is configured and the proxy probe failed, fail closed.
+		} else {
+			// A configured proxy that cannot reach Cloudflare trace is down/broken: fail closed so
+			// sessions and token refreshes never launch against a dead proxy.
 			out.Observed = out.Proxied
 			out.Conclusive = true
 			out.Verdict = "fatal"
 			out.Reason = "proxy_unreachable"
-			return out
-		} else {
-			out.Observed = out.Proxied
-			out.Conclusive = false
-			out.Verdict = "unknown"
-			out.Reason = "probe_failed"
 			return out
 		}
 	} else {
@@ -170,9 +167,12 @@ func EvaluateEgressVerdict(r EgressReport, lastIP string, allowedRegions, blocke
 // EgressGuard caches per-proxy Cloudflare trace probes and enforces fail-closed blocking when
 // proxy exit verification fails or leaves allowed regions.
 type EgressGuard struct {
-	probeURL string
-	http     *http.Client
-	now      func() time.Time
+	probeURL          string
+	http              *http.Client
+	now               func() time.Time
+	preflightLive     bool
+	preflightOKMaxAge time.Duration
+	preflightFailAge  time.Duration
 
 	mu       sync.Mutex
 	reports  map[string]EgressReport
@@ -185,13 +185,27 @@ func NewEgressGuard(client *http.Client, probeURL string) *EgressGuard {
 		probeURL = DefaultEgressProbeURL
 	}
 	return &EgressGuard{
-		probeURL: probeURL,
-		http:     client,
-		now:      time.Now,
-		reports:  make(map[string]EgressReport),
-		lastIPs:  make(map[string]string),
-		inFlight: make(map[string]chan struct{}),
+		probeURL:          probeURL,
+		http:              client,
+		now:               time.Now,
+		preflightOKMaxAge: egressPreflightOKMaxAge,
+		preflightFailAge:  egressPreflightFailMaxAge,
+		reports:           make(map[string]EgressReport),
+		lastIPs:           make(map[string]string),
+		inFlight:          make(map[string]chan struct{}),
 	}
+}
+
+// SetPreflightLive toggles synchronous pre-flight probing before dispatching Claude upstream
+// requests when the cached egress report is missing or stale. Production transports enable this by
+// default; synthetic unit tests keep it disabled unless explicitly enabled.
+func (g *EgressGuard) SetPreflightLive(enabled bool) {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	g.preflightLive = enabled
+	g.mu.Unlock()
 }
 
 func (g *EgressGuard) probeOnce(ctx context.Context, proxyURL string) EgressTrace {
@@ -341,6 +355,48 @@ func (g *EgressGuard) Check(proxyKey string, cfg accounts.ClaudeAntiBanConfig, p
 	}
 	allowed, blocked := accounts.EffectiveClaudeRegions(cfg, profile)
 	rep, ok := g.Report(proxyKey, allowed, blocked)
+	if !ok {
+		return nil
+	}
+	if strings.EqualFold(cfg.EgressGuardMode, "block") && rep.Verdict == "fatal" {
+		return &ClaudeGuardError{
+			Status:  http.StatusServiceUnavailable,
+			Code:    "egress_blocked",
+			Message: "Upstream traffic blocked by egress guard: proxy exit failed verification or is outside allowed regions.",
+			Detail:  fmt.Sprintf("proxy=%s reason=%s loc=%s ip=%s", proxyKey, rep.Reason, rep.Observed.Loc, rep.Observed.IP),
+		}
+	}
+	return nil
+}
+
+// EnsureFreshCheck performs a real-time synchronous /cdn-cgi/trace check before establishing a
+// Claude session or OAuth refresh whenever pre-flight probing is enabled and the cached report is
+// absent or older than its freshness window (30s for ok/warn, 5s for fatal/unknown so recovered
+// nodes unblock promptly). Concurrent callers share one single-flight probe per proxy.
+func (g *EgressGuard) EnsureFreshCheck(ctx context.Context, proxyKey, proxyURL string, cfg accounts.ClaudeAntiBanConfig, profile accounts.ClientProfile) error {
+	if g == nil || strings.EqualFold(cfg.EgressGuardMode, "off") {
+		return nil
+	}
+	allowed, blocked := accounts.EffectiveClaudeRegions(cfg, profile)
+	rep, ok := g.Report(proxyKey, allowed, blocked)
+
+	g.mu.Lock()
+	live := g.preflightLive
+	okMaxAge := g.preflightOKMaxAge
+	failMaxAge := g.preflightFailAge
+	g.mu.Unlock()
+
+	if live {
+		maxAge := okMaxAge
+		if ok && (rep.Verdict == "fatal" || rep.Verdict == "unknown") {
+			maxAge = failMaxAge
+		}
+		stale := !ok || rep.CheckedAt <= 0 || g.now().Unix()-rep.CheckedAt >= int64(maxAge/time.Second)
+		if stale {
+			rep = g.Probe(ctx, proxyKey, proxyURL, allowed, blocked)
+			ok = true
+		}
+	}
 	if !ok {
 		return nil
 	}

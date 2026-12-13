@@ -198,7 +198,7 @@ func MaintainClaudeAntiBan(
 					profile = fp.Profile
 				}
 				if egressGuard != nil {
-					if err := egressGuard.Check(upstream.EgressProxyKey(proxyURL), cfg, profile); err != nil {
+					if err := egressGuard.EnsureFreshCheck(ctx, upstream.EgressProxyKey(proxyURL), proxyURL, cfg, profile); err != nil {
 						slog.Warn("Claude OAuth keepalive cut off by egress guard", "tenant_id", tid, "account_id", acc.ID, "error", err)
 						continue
 					}
