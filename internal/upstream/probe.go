@@ -8,12 +8,32 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"golang.org/x/net/proxy"
 )
 
-const proxyLocationURL = "https://ipinfo.io/json"
+const (
+	proxyLocationURL    = "https://ipinfo.io/json"
+	claudeTracePrimary  = "https://api.anthropic.com/cdn-cgi/trace"
+	claudeTraceFallback = "https://claude.ai/cdn-cgi/trace"
+	openaiTracePrimary  = "https://chatgpt.com/cdn-cgi/trace"
+	openaiTraceFallback = "https://api.openai.com/cdn-cgi/trace"
+)
+
+// AIExitProbe holds the observed exit when reaching an AI provider's real edge domain.
+type AIExitProbe struct {
+	Reachable bool
+	ExitIP    string
+	Country   string
+	Colo      string
+	Warp      string
+	LatencyMS int64
+	ErrorCode string
+}
 
 var proxyProbeSlots = make(chan struct{}, 4)
 
@@ -33,6 +53,33 @@ func CheckProxy(ctx context.Context, address string) (ProxyCheck, error) {
 	return checkProxy(ctx, address, proxyLocationURL)
 }
 
+func buildProxyProbeTransport(u *url.URL) (*http.Transport, error) {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.ResponseHeaderTimeout = 7 * time.Second
+	dialer := &net.Dialer{Timeout: 5 * time.Second}
+	if u.Scheme == "socks5" || u.Scheme == "socks5h" {
+		var auth *proxy.Auth
+		if u.User != nil {
+			pw, _ := u.User.Password()
+			auth = &proxy.Auth{User: u.User.Username(), Password: pw}
+		}
+		socks, err := proxy.SOCKS5("tcp", u.Host, auth, dialer)
+		if err != nil {
+			return nil, err
+		}
+		cd, ok := socks.(proxy.ContextDialer)
+		if !ok {
+			return nil, ErrInput
+		}
+		transport.Proxy = nil
+		transport.DialContext = cd.DialContext
+		return transport, nil
+	}
+	transport.Proxy = http.ProxyURL(u)
+	transport.DialContext = dialer.DialContext
+	return transport, nil
+}
+
 func checkProxy(parent context.Context, address, target string) (ProxyCheck, error) {
 	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
@@ -46,10 +93,10 @@ func checkProxy(parent context.Context, address, target string) (ProxyCheck, err
 	if err != nil || u == nil || u.Host == "" {
 		return ProxyCheck{}, ErrInput
 	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.Proxy = http.ProxyURL(u)
-	transport.ResponseHeaderTimeout = 7 * time.Second
-	transport.DialContext = (&net.Dialer{Timeout: 5 * time.Second}).DialContext
+	transport, err := buildProxyProbeTransport(u)
+	if err != nil {
+		return ProxyCheck{}, ErrInput
+	}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport, Timeout: 9 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
@@ -110,5 +157,110 @@ func cleanLocation(value string, limit int) string {
 	if !utf8.ValidString(value) || len(value) > limit || strings.IndexFunc(value, unicode.IsControl) >= 0 {
 		return ""
 	}
-	return value
+	return strings.Map(func(r rune) rune { return r }, value)
+}
+
+func probeCloudflareDomain(ctx context.Context, client *http.Client, endpoints ...string) AIExitProbe {
+	var lastErr string
+	for _, endpoint := range endpoints {
+		started := time.Now()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			lastErr = "invalid_request"
+			continue
+		}
+		req.Header.Set("User-Agent", claudeUserAgent(DefaultClaudeVersion))
+		req.Header.Set("Accept", "text/plain")
+		resp, err := client.Do(req)
+		latency := min(30000, max(0, time.Since(started).Milliseconds()))
+		if err != nil {
+			lastErr = "connection_failed"
+			continue
+		}
+		raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 16<<10))
+		_ = resp.Body.Close()
+		if readErr != nil || resp.StatusCode != http.StatusOK {
+			lastErr = "lookup_unavailable"
+			continue
+		}
+		trace := ParseCloudflareTrace(string(raw))
+		if !trace.OK || (trace.IP != "" && net.ParseIP(trace.IP) == nil) {
+			lastErr = "invalid_response"
+			continue
+		}
+		return AIExitProbe{
+			Reachable: true,
+			ExitIP:    trace.IP,
+			Country:   trace.Loc,
+			Colo:      trace.Colo,
+			Warp:      trace.Warp,
+			LatencyMS: latency,
+		}
+	}
+	return AIExitProbe{ErrorCode: lastErr}
+}
+
+// CheckProxyWithAI probes the proxy concurrently against:
+//  1. General exit lookup (ipinfo.io/json)
+//  2. Claude edge domain (api.anthropic.com/cdn-cgi/trace, fallback claude.ai/cdn-cgi/trace)
+//  3. ChatGPT/OpenAI edge domain (chatgpt.com/cdn-cgi/trace, fallback api.openai.com/cdn-cgi/trace)
+//
+// All three probes strictly traverse the proxy and never fall back to host direct routing.
+func CheckProxyWithAI(parent context.Context, address string) (ProxyCheck, AIExitProbe, AIExitProbe, error) {
+	ctx, cancel := context.WithTimeout(parent, 12*time.Second)
+	defer cancel()
+	u, err := url.Parse(address)
+	if err != nil || u == nil || u.Host == "" {
+		return ProxyCheck{}, AIExitProbe{}, AIExitProbe{}, ErrInput
+	}
+	transport, err := buildProxyProbeTransport(u)
+	if err != nil {
+		return ProxyCheck{}, AIExitProbe{}, AIExitProbe{}, ErrInput
+	}
+	defer transport.CloseIdleConnections()
+	aiClient := &http.Client{
+		Transport:     transport,
+		Timeout:       9 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+
+	var general ProxyCheck
+	var generalErr error
+	var claudeExit, openaiExit AIExitProbe
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		general, generalErr = checkProxy(ctx, address, proxyLocationURL)
+	}()
+	go func() {
+		defer wg.Done()
+		claudeExit = probeCloudflareDomain(ctx, aiClient, claudeTracePrimary, claudeTraceFallback)
+	}()
+	go func() {
+		defer wg.Done()
+		openaiExit = probeCloudflareDomain(ctx, aiClient, openaiTracePrimary, openaiTraceFallback)
+	}()
+	wg.Wait()
+	if generalErr != nil {
+		return ProxyCheck{}, claudeExit, openaiExit, generalErr
+	}
+	// If ipinfo.io was rate-limited or unreachable while Claude/OpenAI edge succeeded through the
+	// proxy, promote the verified AI exit IP & country so the proxy card still reflects reachability.
+	if !general.Reachable {
+		if claudeExit.Reachable {
+			general.Reachable = true
+			general.ExitIP = claudeExit.ExitIP
+			general.Country = claudeExit.Country
+			general.LatencyMS = claudeExit.LatencyMS
+			general.ErrorCode = ""
+		} else if openaiExit.Reachable {
+			general.Reachable = true
+			general.ExitIP = openaiExit.ExitIP
+			general.Country = openaiExit.Country
+			general.LatencyMS = openaiExit.LatencyMS
+			general.ErrorCode = ""
+		}
+	}
+	return general, claudeExit, openaiExit, nil
 }

@@ -2,10 +2,12 @@ package upstream
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -96,6 +98,91 @@ func TestEgressGuardBlocksWhenAccountRegionMismatches(t *testing.T) {
 	// When account allows DE, check passes.
 	if err := guard.Check("socks5h://proxy:1080", cfg, accounts.ClientProfile{AllowedRegions: "US,DE"}); err != nil {
 		t.Fatalf("expected DE to be allowed, got %v", err)
+	}
+}
+
+func TestEgressGuardPreflightBlocksDownProxyDriftAndRecovers(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	var mode atomic.Int32 // 0=ok(US), 1=down, 2=drift(SG)
+	var proxiedHits atomic.Int32
+
+	client := &http.Client{
+		Transport: stubProbeRoundTripper(func(r *http.Request) (*http.Response, error) {
+			addr, _ := r.Context().Value(proxyContextKey{}).(string)
+			if addr == "" {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader("ip=10.0.0.1\nloc=CN\n")),
+					Header:     make(http.Header),
+				}, nil
+			}
+			proxiedHits.Add(1)
+			switch mode.Load() {
+			case 1:
+				return nil, errors.New("connection refused")
+			case 2:
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader("ip=198.51.100.88\nloc=SG\ncolo=SIN\n")),
+					Header:     make(http.Header),
+				}, nil
+			default:
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader("ip=198.51.100.77\nloc=US\ncolo=SJC\n")),
+					Header:     make(http.Header),
+				}, nil
+			}
+		}),
+	}
+
+	guard := NewEgressGuard(client, DefaultEgressProbeURL)
+	guard.SetPreflightLive(true)
+	guard.now = func() time.Time { return now }
+
+	cfg := accounts.DefaultClaudeAntiBanConfig()
+	profile := accounts.ClientProfile{AllowedRegions: "US"}
+	proxyURL := "socks5h://127.0.0.1:41001"
+
+	// 1. First session triggers real-time probe and succeeds (US).
+	if err := guard.EnsureFreshCheck(context.Background(), proxyURL, proxyURL, cfg, profile); err != nil {
+		t.Fatalf("first pre-flight should pass: %v", err)
+	}
+	if proxiedHits.Load() != 1 {
+		t.Fatalf("expected 1 proxied probe, got %d", proxiedHits.Load())
+	}
+
+	// 2. Within 30s freshness window, subsequent turns reuse cached verdict without extra probes.
+	now = now.Add(15 * time.Second)
+	if err := guard.EnsureFreshCheck(context.Background(), proxyURL, proxyURL, cfg, profile); err != nil {
+		t.Fatalf("cached pre-flight should pass: %v", err)
+	}
+	if proxiedHits.Load() != 1 {
+		t.Fatalf("expected cached reuse (still 1 probe), got %d", proxiedHits.Load())
+	}
+
+	// 3. Proxy goes down and cache expires (>30s): next session must fail closed before connecting.
+	mode.Store(1)
+	now = now.Add(20 * time.Second) // total +35s
+	err := guard.EnsureFreshCheck(context.Background(), proxyURL, proxyURL, cfg, accounts.ClientProfile{})
+	var gErr *ClaudeGuardError
+	if !errors.As(err, &gErr) || gErr.Code != "egress_blocked" || !strings.Contains(gErr.Detail, "proxy_unreachable") {
+		t.Fatalf("expected proxy_unreachable block on down node, got %v", err)
+	}
+
+	// 4. Proxy comes back in disallowed region (SG) after 6s (>5s fail window): still blocked.
+	mode.Store(2)
+	now = now.Add(6 * time.Second)
+	err = guard.EnsureFreshCheck(context.Background(), proxyURL, proxyURL, cfg, profile)
+	if !errors.As(err, &gErr) || gErr.Code != "egress_blocked" || !strings.Contains(gErr.Detail, "region_not_allowed:SG") {
+		t.Fatalf("expected region_not_allowed:SG block on drift, got %v", err)
+	}
+
+	// 5. Proxy returns to US after 6s: pre-flight immediately unblocks the session.
+	mode.Store(0)
+	now = now.Add(6 * time.Second)
+	if err := guard.EnsureFreshCheck(context.Background(), proxyURL, proxyURL, cfg, profile); err != nil {
+		t.Fatalf("expected recovery after node returned to US, got %v", err)
 	}
 }
 

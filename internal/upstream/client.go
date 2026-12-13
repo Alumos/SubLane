@@ -118,6 +118,10 @@ func NewWithOptions(opts Options) *Client {
 		Transport:     &proxyTransport{base: transport},
 		CheckRedirect: func(r *http.Request, via []*http.Request) error { return http.ErrUseLastResponse },
 	}
+	egressGuard := NewEgressGuard(httpClient, DefaultEgressProbeURL)
+	if opts.Transport == nil {
+		egressGuard.SetPreflightLive(true)
+	}
 	return &Client{
 		http:           httpClient,
 		inference:      &http.Client{Transport: &proxyTransport{base: inferenceTransport}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
@@ -128,7 +132,7 @@ func NewWithOptions(opts Options) *Client {
 		grokVersion:    opts.GrokVersion,
 		claudeVersion:  opts.ClaudeVersion,
 		maxRequestBody: requestBodyLimit(opts.MaxRequestBody),
-		egress:         NewEgressGuard(httpClient, DefaultEgressProbeURL),
+		egress:         egressGuard,
 	}
 }
 

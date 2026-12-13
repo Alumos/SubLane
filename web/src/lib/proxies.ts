@@ -1,10 +1,22 @@
 import { z } from 'zod'
 import { ApiError, request } from './request'
 
+const aiExitSchema = z.object({
+  reachable: z.boolean().default(false),
+  exit_ip: z.string().max(45).default(''),
+  country: z.string().max(8).default(''),
+  colo: z.string().max(16).default(''),
+  warp: z.string().max(16).default(''),
+  latency_ms: z.number().int().nonnegative().default(0),
+  error_code: z.string().max(64).default(''),
+})
+export type AIExit = z.infer<typeof aiExitSchema>
+
 export const proxySchema = z.object({
   id: z.string().min(1),
   name: z.string(),
   endpoint: z.string(),
+  protocol: z.string().max(32).default(''),
   account_count: z.number().int().nonnegative(),
   created_at: z.number().int().nonnegative(),
   updated_at: z.number().int().nonnegative(),
@@ -17,8 +29,52 @@ export const proxySchema = z.object({
   latency_ms: z.number().int().nonnegative().default(0),
   check_error: z.string().max(32).default(''),
   prune_eligible: z.boolean().default(false),
+  claude_exit: aiExitSchema.optional(),
+  openai_exit: aiExitSchema.optional(),
 })
 export type Proxy = z.infer<typeof proxySchema>
+
+const mihomoStatusSchema = z.object({
+  available: z.boolean().default(false),
+  running: z.boolean().default(false),
+  binary_path: z.string().default(''),
+  active_nodes: z.number().int().nonnegative().default(0),
+  last_error: z.string().default(''),
+})
+export type MihomoStatus = z.infer<typeof mihomoStatusSchema>
+
+const aiRuleSetSchema = z.object({
+  claude_core: z.array(z.string()).default([]),
+  claude_content: z.array(z.string()).default([]),
+  claude_telemetry: z.array(z.string()).default([]),
+  claude_keywords: z.array(z.string()).default([]),
+  claude_auth_third_party: z.array(z.string()).default([]),
+  anthropic_cidrs: z.array(z.string()).default([]),
+  anthropic_asns: z.array(z.string()).default([]),
+  openai_domains: z.array(z.string()).default([]),
+  openai_exact: z.array(z.string()).default([]),
+})
+
+const aiRulesResponseSchema = z.object({
+  rule_set: aiRuleSetSchema,
+  rules: z.array(z.string()).default([]),
+})
+export type AIRulesResponse = z.infer<typeof aiRulesResponseSchema>
+
+export const mihomoStatusOptions = {
+  queryKey: ['proxy-mihomo-status'],
+  queryFn: ({ signal }: { signal: AbortSignal }) =>
+    request('/api/proxies/mihomo/status', mihomoStatusSchema, { signal }),
+  retry: false,
+}
+
+export const aiRulesOptions = {
+  queryKey: ['proxy-ai-rules'],
+  queryFn: ({ signal }: { signal: AbortSignal }) =>
+    request('/api/proxies/ai-rules', aiRulesResponseSchema, { signal }),
+  staleTime: 10 * 60 * 1000,
+  retry: false,
+}
 
 export const proxyOptions = {
   queryKey: ['proxies'],

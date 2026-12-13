@@ -1,10 +1,13 @@
 import { useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
+  Check,
+  Copy,
   LoaderCircle,
   Plus,
   Route,
   ScanSearch,
+  ShieldCheck,
   Trash2,
   Upload,
 } from 'lucide-react'
@@ -12,9 +15,12 @@ import { useTranslation } from 'react-i18next'
 import { ProxyEditor } from '@/components/ProxyEditor'
 import { ProxyImport } from '@/components/ProxyImport'
 import { ProxyCard } from '@/components/ProxyCard'
+import { Status } from '@/components/Status'
 import {
+  aiRulesOptions,
   checkProxy,
   deleteProxy,
+  mihomoStatusOptions,
   pruneFailedProxies,
   proxyErrorKey,
   proxyOptions,
@@ -39,6 +45,10 @@ export function Proxies() {
   const [importing, setImporting] = useState(false)
   const [deleting, setDeleting] = useState<Proxy | null>(null)
   const [pruning, setPruning] = useState(false)
+  const [rulesOpen, setRulesOpen] = useState(false)
+  const [copiedRules, setCopiedRules] = useState(false)
+  const mihomoStatus = useQuery({ ...mihomoStatusOptions, enabled: rulesOpen })
+  const aiRules = useQuery({ ...aiRulesOptions, enabled: rulesOpen })
   const [prunedCount, setPrunedCount] = useState<number | null>(null)
   const [bulkProgress, setBulkProgress] = useState<{
     done: number
@@ -172,6 +182,16 @@ export function Proxies() {
         >
           <Trash2 aria-hidden="true" />
           {t('deleteFailedProxies', { count: recentFailures })}
+        </Button>
+        <Button
+          variant="outline"
+          onClick={() => {
+            setCopiedRules(false)
+            setRulesOpen(true)
+          }}
+        >
+          <ShieldCheck aria-hidden="true" />
+          {t('proxyAIRulesButton')}
         </Button>
       </div>
       {bulkResult && (
@@ -369,6 +389,125 @@ export function Proxies() {
                     : 'proxyPruneAction_other',
                   { count: recentFailures },
                 )}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
+      {rulesOpen && (
+        <Dialog open onOpenChange={setRulesOpen}>
+          <DialogContent
+            className="max-h-[calc(100dvh-2rem)] max-w-2xl overflow-y-auto"
+            onCloseAutoFocus={(event) => {
+              event.preventDefault()
+              heading.current?.focus()
+            }}
+          >
+            <DialogHeader>
+              <DialogTitle>{t('proxyAIRulesTitle')}</DialogTitle>
+              <DialogDescription>
+                {t('proxyAIRulesDescription')}
+              </DialogDescription>
+            </DialogHeader>
+            <div className="space-y-4">
+              <div className="rounded-lg border border-border bg-muted/30 p-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-medium">
+                    {t('proxyMihomoStatusLabel')}
+                  </span>
+                  {mihomoStatus.isPending ? (
+                    <span className="text-muted-foreground">…</span>
+                  ) : mihomoStatus.data?.available ? (
+                    <Status
+                      kind={mihomoStatus.data.running ? 'success' : 'info'}
+                    >
+                      {t(
+                        mihomoStatus.data.running
+                          ? 'proxyMihomoRunning'
+                          : 'proxyMihomoReady',
+                      )}
+                    </Status>
+                  ) : (
+                    <Status kind="warning">
+                      {t('proxyMihomoUnavailable')}
+                    </Status>
+                  )}
+                </div>
+                {mihomoStatus.data && (
+                  <p className="mt-1.5 break-all text-muted-foreground">
+                    {mihomoStatus.data.binary_path
+                      ? `${mihomoStatus.data.binary_path} · ${t('proxyMihomoNodes', { count: mihomoStatus.data.active_nodes })}`
+                      : t('proxyMihomoMissingHint')}
+                  </p>
+                )}
+                {mihomoStatus.data?.last_error && (
+                  <p role="alert" className="mt-1 text-error">
+                    {mihomoStatus.data.last_error}
+                  </p>
+                )}
+              </div>
+              {aiRules.isPending ? (
+                <p role="status" className="text-xs text-muted-foreground">
+                  {t('loadingProxies')}
+                </p>
+              ) : aiRules.isError || !aiRules.data ? (
+                <p role="alert" className="text-sm text-error">
+                  {t('proxyAIRulesLoadFailed')}
+                </p>
+              ) : (
+                <div className="space-y-3">
+                  <div className="flex flex-wrap gap-1.5 text-xs">
+                    <Status kind="info">
+                      {t('proxyAIRulesClaudeCount', {
+                        count:
+                          aiRules.data.rule_set.claude_core.length +
+                          aiRules.data.rule_set.claude_content.length +
+                          aiRules.data.rule_set.claude_telemetry.length +
+                          aiRules.data.rule_set.claude_keywords.length +
+                          aiRules.data.rule_set.claude_auth_third_party.length +
+                          aiRules.data.rule_set.anthropic_cidrs.length +
+                          aiRules.data.rule_set.anthropic_asns.length,
+                      })}
+                    </Status>
+                    <Status kind="info">
+                      {t('proxyAIRulesOpenAICount', {
+                        count:
+                          aiRules.data.rule_set.openai_domains.length +
+                          aiRules.data.rule_set.openai_exact.length,
+                      })}
+                    </Status>
+                  </div>
+                  <pre className="max-h-72 overflow-auto rounded-lg border border-border bg-muted/40 p-3 font-mono text-xs leading-5">
+                    {`rules:\n${aiRules.data.rules.map((rule) => `  - ${rule}`).join('\n')}`}
+                  </pre>
+                </div>
+              )}
+            </div>
+            <DialogFooter>
+              {aiRules.data && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={async () => {
+                    const yaml = `rules:\n${aiRules.data.rules.map((rule) => `  - ${rule}`).join('\n')}\n`
+                    try {
+                      await navigator.clipboard.writeText(yaml)
+                      setCopiedRules(true)
+                    } catch {
+                      setCopiedRules(false)
+                    }
+                  }}
+                >
+                  {copiedRules ? (
+                    <Check aria-hidden="true" />
+                  ) : (
+                    <Copy aria-hidden="true" />
+                  )}
+                  {t(copiedRules ? 'proxyAIRulesCopied' : 'proxyAIRulesCopy')}
+                </Button>
+              )}
+              <Button type="button" onClick={() => setRulesOpen(false)}>
+                {t('cancel')}
               </Button>
             </DialogFooter>
           </DialogContent>

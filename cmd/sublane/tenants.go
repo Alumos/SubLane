@@ -20,6 +20,7 @@ import (
 	"github.com/murongg/SubLane/internal/gateway"
 	"github.com/murongg/SubLane/internal/groups"
 	"github.com/murongg/SubLane/internal/metrics"
+	"github.com/murongg/SubLane/internal/mihomo"
 	"github.com/murongg/SubLane/internal/oauth"
 	"github.com/murongg/SubLane/internal/pricing"
 	"github.com/murongg/SubLane/internal/resets"
@@ -83,6 +84,7 @@ type tenantRegistry struct {
 	pricing           *pricing.Service
 	versions          *versions.Service
 	updates           *updates.Service
+	mihomo            *mihomo.Manager
 	grokVersions      *versions.Service
 	claudeVersions    *versions.Service
 	timeZone          *timezone.Service
@@ -137,6 +139,9 @@ func (r *tenantRegistry) acquire(id int64) *tenantRuntime {
 		r.enrollmentLimiter = server.NewLoginLimiter()
 	}
 	accountService := accounts.NewForTenant(r.db, r.vault, id)
+	if r.mihomo != nil {
+		accountService.SetProxyRuntime(r.mihomo.Resolve, r.mihomo.RemoveNode)
+	}
 	policy := r.gatewayPolicy
 	if policy.Capacity == 0 {
 		policy = gateway.DefaultPolicy()
@@ -164,7 +169,7 @@ func (r *tenantRegistry) acquire(id int64) *tenantRuntime {
 		Groups: groups.NewForTenant(r.db, id), Tenants: r.tenants, TenantID: id,
 		PublicURL: r.publicURL, TrustedProxies: r.trustedProxies, LoginLimiter: r.loginLimiter, EnrollmentLimiter: r.enrollmentLimiter,
 		CodexVersions: codexVersions, GrokVersions: grokVersions, ClaudeVersions: claudeVersions, TimeZone: r.timeZone,
-		Turnstile: r.turnstile, Updates: r.updates, Egress: r.provider.EgressGuard(),
+		Turnstile: r.turnstile, Updates: r.updates, Egress: r.provider.EgressGuard(), Mihomo: r.mihomo,
 	})
 	if r.runtimes == nil {
 		r.runtimes = make(map[int64]*tenantRuntime)

@@ -365,3 +365,123 @@ func TestDeleteFailedProxiesKeepsBoundAndStaleEntries(t *testing.T) {
 		}
 	}
 }
+
+func TestMihomoProxyShareURIsYAMLAndAIExits(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	connection, err := storage.Open(ctx, filepath.Join(dir, "synthetic.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	seedInitialTenant(t, connection)
+	cipher, err := vault.Open(filepath.Join(dir, "key"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := New(connection, cipher)
+
+	var resolvedIDs []string
+	var removedIDs []string
+	service.SetProxyRuntime(
+		func(_ context.Context, nodeID, encoded string) (string, error) {
+			if !strings.HasPrefix(encoded, "mihomo://") {
+				t.Fatalf("unexpected non-mihomo address: %q", encoded)
+			}
+			resolvedIDs = append(resolvedIDs, nodeID)
+			return "socks5h://127.0.0.1:41001", nil
+		},
+		func(_ context.Context, nodeID string) {
+			removedIDs = append(removedIDs, nodeID)
+		},
+	)
+
+	vlessURI := "vless://11111111-2222-3333-4444-555555555555@jp.example.com:443?encryption=none&security=reality&sni=www.apple.com&fp=chrome&pbk=supersecretpubkey&sid=abcd#JP-Reality"
+	created, err := service.CreateProxy(ctx, "JP Reality", vlessURI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created.Protocol != "vless" || created.Endpoint != "vless://jp.example.com:443" {
+		t.Fatalf("unexpected vless metadata: %+v", created)
+	}
+	publicJSON, _ := json.Marshal(created)
+	if strings.Contains(string(publicJSON), "11111111-2222") || strings.Contains(string(publicJSON), "supersecretpubkey") {
+		t.Fatalf("vless credentials leaked in public json: %s", publicJSON)
+	}
+
+	// Verify resolver translates mihomo:// to the local loopback SOCKS5 listener on check and Prepare.
+	target, _, err := service.ProxyCheckTarget(ctx, created.ID)
+	if err != nil || target != "socks5h://127.0.0.1:41001" {
+		t.Fatalf("resolved check target = %q, err = %v", target, err)
+	}
+	if len(resolvedIDs) != 1 || resolvedIDs[0] != created.ID {
+		t.Fatalf("resolver calls = %v", resolvedIDs)
+	}
+
+	// Verify AI exit observations persist and attach to ListProxies.
+	if err := service.SaveProxyAIExits(ctx, created.ID, ProxyAIExits{
+		Claude: &AIExitObservation{Reachable: true, ExitIP: "198.51.100.77", Country: "US", Colo: "SJC", LatencyMS: 75},
+		OpenAI: &AIExitObservation{Reachable: true, ExitIP: "203.0.113.10", Country: "JP", Colo: "NRT", LatencyMS: 38},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	list, err := service.ListProxies(ctx)
+	if err != nil || len(list) != 1 || list[0].ClaudeExit == nil || list[0].ClaudeExit.Country != "US" || list[0].OpenAIExit == nil || list[0].OpenAIExit.Colo != "NRT" {
+		t.Fatalf("AI exits not hydrated: %+v %v", list, err)
+	}
+
+	// Bulk import Clash/mihomo YAML containing meowx-core custom outbound types.
+	yamlDoc := `proxies:
+  - name: "US Mieru"
+    type: mieru
+    server: mieru.example.com
+    port: 8443
+    username: alice
+    password: secret-mieru-password
+    transport: TCP
+  - name: "SG AnyTLS"
+    type: anytls
+    server: sg.example.com
+    port: 443
+    password: secret-anytls-password
+  - name: "JP Sudoku"
+    type: sudoku
+    server: sudoku.example.com
+    port: 443
+    key: secret-sudoku-key
+`
+	imported, err := service.ImportProxies(ctx, yamlDoc)
+	if err != nil || len(imported) != 3 {
+		t.Fatalf("YAML import failed: %+v %v", imported, err)
+	}
+	if imported[0].Protocol != "mieru" || imported[1].Protocol != "anytls" || imported[2].Protocol != "sudoku" {
+		t.Fatalf("unexpected imported protocols: %+v", imported)
+	}
+	importedJSON, _ := json.Marshal(imported)
+	if strings.Contains(string(importedJSON), "secret-mieru-password") || strings.Contains(string(importedJSON), "secret-anytls-password") || strings.Contains(string(importedJSON), "secret-sudoku-key") {
+		t.Fatalf("YAML secrets leaked in public json: %s", importedJSON)
+	}
+
+	// Updating address and deleting triggers runtime removal and drops stale AI exits.
+	if _, err := service.UpdateProxy(ctx, created.ID, created.Name, "socks5h://127.0.0.1:19090"); err != nil {
+		t.Fatal(err)
+	}
+	if len(removedIDs) != 1 || removedIDs[0] != created.ID {
+		t.Fatalf("remover not called on address update: %v", removedIDs)
+	}
+	afterUpdate, err := service.ListProxies(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range afterUpdate {
+		if p.ID == created.ID && (p.ClaudeExit != nil || p.OpenAIExit != nil) {
+			t.Fatalf("stale AI exits remained after address change: %+v", p)
+		}
+	}
+	if err := service.DeleteProxy(ctx, imported[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if len(removedIDs) != 2 || removedIDs[1] != imported[0].ID {
+		t.Fatalf("remover not called on delete: %v", removedIDs)
+	}
+}
