@@ -328,11 +328,9 @@ func applyClaudeExecution(r *http.Request, exec *ClaudeExecutionOptions, fallbac
 	}
 	_ = r.Body.Close()
 
-	changed := false
 	if r.URL.Path == "/v1/messages" {
 		if updated, ok := ApplyClaudeAttribution(raw, ver, exec.Config.Entrypoint, exec.Config.AttributionHeader, exec.IsSubagent, exec.PrevRequestID); ok {
 			raw = updated
-			changed = true
 		}
 		if updated, ok := RewriteClaudeUserID(raw, ClaudeUserIDOptions{
 			Mode:        exec.Config.RewriteUserID,
@@ -341,9 +339,10 @@ func applyClaudeExecution(r *http.Request, exec *ClaudeExecutionOptions, fallbac
 			SessionID:   exec.SessionID,
 		}); ok {
 			raw = updated
-			changed = true
 		}
-		if changed {
+		// Always re-sign cch= whenever present because earlier gateway stages (stego stripping,
+		// model prefix normalization, prompt_cache_key removal) may have already altered raw bytes.
+		if bytes.Contains(raw, []byte("cch=")) {
 			raw = ResignClaudeCCH(raw)
 		}
 	}

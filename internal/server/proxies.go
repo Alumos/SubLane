@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"net/http"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/murongg/SubLane/internal/accounts"
@@ -146,11 +147,13 @@ func (h *proxyHTTP) checkOne(w http.ResponseWriter, r *http.Request) {
 			}
 			h.egress.RecordReport(upstream.EgressProxyKey(address), upstream.EgressReport{
 				ProxyKey:        upstream.EgressProxyKey(address),
+				ProxyID:         id,
 				ProxyConfigured: true,
 				Proxied:         trace,
 				Observed:        trace,
 				Conclusive:      true,
 				Verdict:         "ok",
+				CheckedAt:       time.Now().Unix(),
 			})
 		}
 	}

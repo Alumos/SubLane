@@ -14,6 +14,8 @@ const egressTraceSchema = z.object({
 
 export const egressReportSchema = z.object({
   proxy_key: z.string().default(''),
+  proxy_id: z.string().default(''),
+  proxy_name: z.string().default(''),
   proxy_configured: z.boolean().default(false),
   direct: egressTraceSchema.default(() => ({
     ok: false,

@@ -569,6 +569,10 @@ func (c *Client) CountTokens(ctx context.Context, credential accounts.Credential
 
 	transport := c.executionTransport(credential, headers, raw)
 	transport.maxResponseBytes = MaxBody
+	transport.claudeDefaultVer = c.currentClaudeVersion()
+	if execOpts, ok := ClaudeExecutionFromContext(ctx); ok {
+		transport.claudeExec = &execOpts
+	}
 	resp, err := transport.RoundTrip(req)
 	if err != nil {
 		return nil, err

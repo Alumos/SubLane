@@ -171,6 +171,23 @@ func (f *Flow) Finish(ctx context.Context, session, state, callback string) (acc
 	if err != nil {
 		return accounts.Account{}, err
 	}
+	if entry.provider == "claude" {
+		if guarded, ok := f.provider.(interface{ EgressGuard() *upstream.EgressGuard }); ok {
+			if guard := guarded.EgressGuard(); guard != nil {
+				if antiBan, cfgErr := f.accounts.ClaudeAntiBan(ctx); cfgErr == nil && antiBan.EgressGuardMode != "off" {
+					var profile accounts.ClientProfile
+					if entry.replaceID != "" {
+						if fp, fpErr := f.accounts.Fingerprint(ctx, entry.replaceID); fpErr == nil {
+							profile = fp.Profile
+						}
+					}
+					if err := guard.EnsureFreshCheck(ctx, upstream.EgressProxyKey(address), address, antiBan, profile); err != nil {
+						return accounts.Account{}, err
+					}
+				}
+			}
+		}
+	}
 	ctx = upstream.WithProxyURL(ctx, address)
 	var credential accounts.Credential
 	if entry.provider == "codex" {

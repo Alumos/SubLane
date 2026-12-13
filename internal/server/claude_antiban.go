@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
@@ -19,6 +20,92 @@ func (h *claudeAntiBanHTTP) register(router chi.Router) {
 	router.Post("/egress-check", h.checkEgress)
 }
 
+func (h *claudeAntiBanHTTP) workspaceEgressTargets(ctx context.Context, cfg accounts.ClaudeAntiBanConfig) (
+	proxies []accounts.Proxy,
+	accountRegions map[string][]string,
+	hasDirectClaude bool,
+) {
+	proxies, _ = h.accounts.ListProxies(ctx)
+	accountRegions = make(map[string][]string)
+	if list, err := h.accounts.List(ctx); err == nil {
+		for _, acc := range list {
+			if acc.Provider != "claude" {
+				continue
+			}
+			if acc.ProxyID == "" {
+				hasDirectClaude = true
+				continue
+			}
+			if fp, fpErr := h.accounts.Fingerprint(ctx, acc.ID); fpErr == nil {
+				if custom := fp.Profile.AllowedRegionList(); len(custom) > 0 {
+					accountRegions[acc.ProxyID] = custom
+				}
+			}
+		}
+	}
+	return proxies, accountRegions, hasDirectClaude
+}
+
+func (h *claudeAntiBanHTTP) collectReports(ctx context.Context, cfg accounts.ClaudeAntiBanConfig, probe bool) map[string]upstream.EgressReport {
+	results := map[string]upstream.EgressReport{}
+	if h.egress == nil {
+		return results
+	}
+	proxies, accountRegions, hasDirectClaude := h.workspaceEgressTargets(ctx, cfg)
+	for _, p := range proxies {
+		allowed := cfg.AllowedRegions
+		if custom, ok := accountRegions[p.ID]; ok {
+			allowed = custom
+		}
+		proxyURL, pErr := h.accounts.ProxyURL(ctx, p.ID)
+		if pErr != nil || proxyURL == "" {
+			if probe {
+				results["proxy:"+p.ID] = upstream.EgressReport{
+					ProxyKey:        "proxy:" + p.ID,
+					ProxyID:         p.ID,
+					ProxyName:       p.Name,
+					ProxyConfigured: true,
+					Conclusive:      true,
+					Verdict:         "fatal",
+					Reason:          "proxy_unreachable",
+				}
+			}
+			continue
+		}
+		key := upstream.EgressProxyKey(proxyURL)
+		var rep upstream.EgressReport
+		var ok bool
+		if probe {
+			rep = h.egress.Probe(ctx, key, proxyURL, allowed, cfg.BlockedRegions)
+			ok = true
+		} else {
+			rep, ok = h.egress.Report(key, allowed, cfg.BlockedRegions)
+		}
+		if ok {
+			rep.ProxyID = p.ID
+			rep.ProxyName = p.Name
+			results["proxy:"+p.ID] = rep
+		}
+	}
+	// Only show/probe direct (VPS) egress if a Claude account runs without a proxy, or if no
+	// proxies exist in the workspace yet. When all Claude traffic uses dedicated proxy nodes,
+	// direct VPS egress is only used internally as the proxy-bypass control group.
+	if hasDirectClaude || len(proxies) == 0 {
+		var rep upstream.EgressReport
+		var ok bool
+		if probe {
+			rep = h.egress.Probe(ctx, "direct", "", cfg.AllowedRegions, cfg.BlockedRegions)
+			ok = true
+		} else {
+			rep, ok = h.egress.Report("direct", cfg.AllowedRegions, cfg.BlockedRegions)
+		}
+		if ok {
+			results["direct"] = rep
+		}
+	}
+	return results
+}
+
 func (h *claudeAntiBanHTTP) get(w http.ResponseWriter, r *http.Request) {
 	if h.accounts == nil {
 		writeJSON(w, 503, map[string]string{"error": "unavailable"})
@@ -29,13 +116,9 @@ func (h *claudeAntiBanHTTP) get(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 500, map[string]string{"error": "internal_error"})
 		return
 	}
-	reports := map[string]upstream.EgressReport{}
-	if h.egress != nil {
-		reports = h.egress.AllReports()
-	}
 	writeJSON(w, 200, map[string]any{
 		"config": cfg,
-		"egress": reports,
+		"egress": h.collectReports(r.Context(), cfg, false),
 	})
 }
 
@@ -53,13 +136,9 @@ func (h *claudeAntiBanHTTP) update(w http.ResponseWriter, r *http.Request) {
 		accountError(w, err)
 		return
 	}
-	reports := map[string]upstream.EgressReport{}
-	if h.egress != nil {
-		reports = h.egress.AllReports()
-	}
 	writeJSON(w, 200, map[string]any{
 		"config": saved,
-		"egress": reports,
+		"egress": h.collectReports(r.Context(), saved, false),
 	})
 }
 
@@ -79,7 +158,7 @@ func (h *claudeAntiBanHTTP) checkEgress(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, 500, map[string]string{"error": "internal_error"})
 		return
 	}
-	results := map[string]upstream.EgressReport{}
+	var results map[string]upstream.EgressReport
 	if input.ProxyID != "" {
 		proxyURL, err := h.accounts.ProxyURL(r.Context(), input.ProxyID)
 		if err != nil {
@@ -87,34 +166,19 @@ func (h *claudeAntiBanHTTP) checkEgress(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		key := upstream.EgressProxyKey(proxyURL)
-		results[key] = h.egress.Probe(r.Context(), key, proxyURL, cfg.AllowedRegions, cfg.BlockedRegions)
-	} else {
-		// Probe direct egress plus every proxy bound to any Claude account in this workspace.
-		results["direct"] = h.egress.Probe(r.Context(), "direct", "", cfg.AllowedRegions, cfg.BlockedRegions)
-		list, err := h.accounts.List(r.Context())
-		if err == nil {
-			seen := map[string]bool{"direct": true}
-			for _, acc := range list {
-				if acc.Provider != "claude" || acc.ProxyID == "" {
-					continue
+		rep := h.egress.Probe(r.Context(), key, proxyURL, cfg.AllowedRegions, cfg.BlockedRegions)
+		rep.ProxyID = input.ProxyID
+		if proxies, err := h.accounts.ListProxies(r.Context()); err == nil {
+			for _, p := range proxies {
+				if p.ID == input.ProxyID {
+					rep.ProxyName = p.Name
+					break
 				}
-				proxyURL, pErr := h.accounts.ProxyURL(r.Context(), acc.ProxyID)
-				if pErr != nil || proxyURL == "" {
-					continue
-				}
-				key := upstream.EgressProxyKey(proxyURL)
-				if seen[key] {
-					continue
-				}
-				seen[key] = true
-				var profile accounts.ClientProfile
-				if fp, fpErr := h.accounts.Fingerprint(r.Context(), acc.ID); fpErr == nil {
-					profile = fp.Profile
-				}
-				allowed, blocked := accounts.EffectiveClaudeRegions(cfg, profile)
-				results[key] = h.egress.Probe(r.Context(), key, proxyURL, allowed, blocked)
 			}
 		}
+		results = map[string]upstream.EgressReport{"proxy:" + input.ProxyID: rep}
+	} else {
+		results = h.collectReports(r.Context(), cfg, true)
 	}
 	writeJSON(w, 200, map[string]any{
 		"config": cfg,
