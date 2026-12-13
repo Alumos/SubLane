@@ -199,7 +199,7 @@ func run() error {
 	claudeMaintDone := make(chan struct{})
 	go func() {
 		defer close(claudeMaintDone)
-		gateway.MaintainClaudeAntiBan(maintenanceCtx, db, cipher, provider)
+		gateway.MaintainClaudeAntiBan(maintenanceCtx, db, cipher, provider, mihomoManager.Resolve)
 	}()
 	defer func() { stopMaintenance(); <-maintenanceDone; <-claudeMaintDone }()
 	if cfg.Backup.Directory != "" {

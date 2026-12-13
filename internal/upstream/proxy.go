@@ -2,11 +2,14 @@ package upstream
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/url"
 	"sync"
+	"time"
 
 	"github.com/murongg/SubLane/internal/accounts"
+	"golang.org/x/net/proxy"
 )
 
 type proxyContextKey struct{}
@@ -103,14 +106,37 @@ func (t *proxyTransport) RoundTrip(request *http.Request) (*http.Response, error
 		if fingerprint {
 			transport = fingerprintTransport(base, u)
 		} else {
-			transport = base.Clone()
-			transport.Proxy = http.ProxyURL(u)
+			transport = cloneTransportWithProxy(base, u)
 		}
 		t.routes[key] = transport
 		t.order = append(t.order, key)
 	}
 	t.mu.Unlock()
 	return transport.RoundTrip(request)
+}
+
+func cloneTransportWithProxy(base *http.Transport, u *url.URL) *http.Transport {
+	transport := base.Clone()
+	if u == nil {
+		return transport
+	}
+	if u.Scheme == "socks5" || u.Scheme == "socks5h" {
+		var auth *proxy.Auth
+		if u.User != nil {
+			pw, _ := u.User.Password()
+			auth = &proxy.Auth{User: u.User.Username(), Password: pw}
+		}
+		dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+		if socks, err := proxy.SOCKS5("tcp", u.Host, auth, dialer); err == nil {
+			if cd, ok := socks.(proxy.ContextDialer); ok {
+				transport.Proxy = nil
+				transport.DialContext = cd.DialContext
+				return transport
+			}
+		}
+	}
+	transport.Proxy = http.ProxyURL(u)
+	return transport
 }
 
 func (t *proxyTransport) CloseIdleConnections() {

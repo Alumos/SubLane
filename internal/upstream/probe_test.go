@@ -102,4 +102,8 @@ func TestBuildProxyProbeTransportSupportsSocks5h(t *testing.T) {
 	if tr.Proxy != nil || tr.DialContext == nil {
 		t.Fatalf("expected custom SOCKS5 DialContext without HTTP proxy func: Proxy=%v DialContext=%v", tr.Proxy != nil, tr.DialContext != nil)
 	}
+	cloned := cloneTransportWithProxy(http.DefaultTransport.(*http.Transport), u)
+	if cloned.Proxy != nil || cloned.DialContext == nil {
+		t.Fatalf("cloneTransportWithProxy(socks5h) must use custom SOCKS5 DialContext: Proxy=%v DialContext=%v", cloned.Proxy != nil, cloned.DialContext != nil)
+	}
 }

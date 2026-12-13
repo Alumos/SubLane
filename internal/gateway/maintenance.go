@@ -71,9 +71,26 @@ func pruneHistory(ctx context.Context, connection *sql.DB, now time.Time) error 
 // MaintainClaudeAntiBan runs background Claude OAuth token pre-refresh (10m lead + 7-day keepalive,
 // every 60s) and Cloudflare /cdn-cgi/trace dual-probe egress verification (every 5m) across all
 // tenants. When egress fails region or proxy verification, OAuth refreshes are completely cut off.
-func MaintainClaudeAntiBan(ctx context.Context, connection *sql.DB, cipher *vault.Vault, provider *upstream.Client) {
+func MaintainClaudeAntiBan(
+	ctx context.Context,
+	connection *sql.DB,
+	cipher *vault.Vault,
+	provider *upstream.Client,
+	proxyResolver ...func(ctx context.Context, proxyID, rawAddress string) (string, error),
+) {
 	if connection == nil || cipher == nil || provider == nil {
 		return
+	}
+	var resolver func(ctx context.Context, proxyID, rawAddress string) (string, error)
+	if len(proxyResolver) > 0 {
+		resolver = proxyResolver[0]
+	}
+	newAccounts := func(tid int64) *accounts.Service {
+		svc := accounts.NewForTenant(connection, cipher, tid)
+		if resolver != nil {
+			svc.SetProxyRuntime(resolver, nil)
+		}
+		return svc
 	}
 	egressGuard := provider.EgressGuard()
 
@@ -104,7 +121,7 @@ func MaintainClaudeAntiBan(ctx context.Context, connection *sql.DB, cipher *vaul
 			if ctx.Err() != nil {
 				return
 			}
-			acctSvc := accounts.NewForTenant(connection, cipher, tid)
+			acctSvc := newAccounts(tid)
 			cfg, err := acctSvc.ClaudeAntiBan(ctx)
 			if err != nil || cfg.EgressGuardMode == "off" {
 				continue
@@ -150,7 +167,7 @@ func MaintainClaudeAntiBan(ctx context.Context, connection *sql.DB, cipher *vaul
 			if ctx.Err() != nil {
 				return
 			}
-			acctSvc := accounts.NewForTenant(connection, cipher, tid)
+			acctSvc := newAccounts(tid)
 			cfg, err := acctSvc.ClaudeAntiBan(ctx)
 			if err != nil || !cfg.TokenAutoRefresh {
 				continue
