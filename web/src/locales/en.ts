@@ -1782,7 +1782,8 @@ export const en = {
     'The address and any password are encrypted and never shown again.',
   proxyKeepURL: 'Leave blank to keep the saved URL',
   proxyURLExample: 'http://user:password@host:port',
-  proxyURLHint: 'Use http://, https://, or socks5:// with a host and port.',
+  proxyURLHint:
+    'Supports http://, https://, socks5(h)://, and meowx-core share URIs (vless://, vmess://, trojan://, ss://, hy2://, tuic://, anytls://).',
   proxyInvalidInput: 'Enter a name and a valid proxy URL with a host and port.',
   proxyNotFound: 'This proxy no longer exists. Refresh the list and try again.',
   proxyInUse: 'Unbind all accounts from this proxy before deleting it.',
@@ -1809,7 +1810,7 @@ export const en = {
   proxyImportHint:
     'Paste up to 32 proxies. The entire batch is saved only if every line is valid.',
   proxyImportFormat:
-    'One URL per line. Use “Name | URL” for a custom name; host:port without a scheme uses HTTP.',
+    'One URL/share URI per line (“Name | URL” for a custom name; host:port defaults to HTTP), or paste Clash/mihomo YAML (proxies: ...).',
   proxyImportEmpty: 'Enter one or more proxy lines within the size limit.',
   proxyImportInvalid:
     'One or more proxy lines are invalid. Nothing was imported; check the URL format and try again.',
@@ -1817,7 +1818,7 @@ export const en = {
     'Bulk import is unavailable on the running backend. Update or restart SubLane, then try again.',
   testProxy: 'Test proxy',
   proxyProbeHint:
-    'Manual tests contact IPinfo through the selected proxy. No background checks run.',
+    'Manual tests probe IPinfo plus Claude (anthropic.com) and ChatGPT (chatgpt.com) edges through the selected proxy. No background checks run.',
   proxyNotTested: 'Not tested',
   proxyConnected: 'Connected',
   proxyConnectionFailed: 'Connection failed',
@@ -2002,6 +2003,26 @@ export const en = {
     'The resource allowance could not be deleted. Try again.',
   proxyExitIPLabel: 'Exit IP',
   proxyLocationLabel: 'Location',
+  proxyClaudeExitLabel: 'Claude exit',
+  proxyOpenAIExitLabel: 'ChatGPT exit',
+  proxyAIExitUnreachable: 'Unreachable',
+  proxySplitExit: 'Split exit',
+  proxyAIRulesButton: 'AI rules & meowx-core',
+  proxyAIRulesTitle: 'AI routing rules & meowx-core',
+  proxyAIRulesDescription:
+    'Curated Claude/Anthropic and ChatGPT/OpenAI domains, IP ranges, and ASN rules used with meowx-core nodes.',
+  proxyAIRulesCopy: 'Copy YAML rules',
+  proxyAIRulesCopied: 'Copied',
+  proxyAIRulesLoadFailed: 'Could not load AI routing rules.',
+  proxyAIRulesClaudeCount: 'Claude / Anthropic: {{count}} entries',
+  proxyAIRulesOpenAICount: 'ChatGPT / OpenAI: {{count}} entries',
+  proxyMihomoStatusLabel: 'Embedded meowx-core runtime',
+  proxyMihomoRunning: 'Running',
+  proxyMihomoReady: 'Ready (starts on demand)',
+  proxyMihomoUnavailable: 'Binary not found',
+  proxyMihomoNodes: '{{count}} active nodes',
+  proxyMihomoMissingHint:
+    'Install meowx-core at /usr/local/bin/meowx-core or set SUBLANE_MIHOMO_BIN to enable VLESS/VMess/Trojan/HY2/AnyTLS/YAML nodes.',
   ipReportLabel: 'IP report for {{name}}',
   ipReportOpen: 'Open the full report',
   ipReportRefresh: 'Refresh IP report',

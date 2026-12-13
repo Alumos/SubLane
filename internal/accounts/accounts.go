@@ -51,15 +51,29 @@ type Account struct {
 }
 
 type Service struct {
-	db        *sql.DB
-	queries   *db.Queries
-	vault     *vault.Vault
-	tenantID  int64
-	now       func() time.Time
-	codexOnly bool
-	refreshes map[string]refreshState
+	db            *sql.DB
+	queries       *db.Queries
+	vault         *vault.Vault
+	tenantID      int64
+	now           func() time.Time
+	codexOnly     bool
+	refreshes     map[string]refreshState
+	proxyResolver func(ctx context.Context, proxyID, rawAddress string) (string, error)
+	proxyRemover  func(ctx context.Context, proxyID string)
 	// Refresh and administrator mutations share one owner; no model stream holds this lock.
 	mu sync.Mutex
+}
+
+// SetProxyRuntime installs optional runtime hooks for resolving mihomo:// proxy nodes into local
+// dialable loopback SOCKS5 endpoints and removing listeners when nodes are deleted or replaced.
+func (s *Service) SetProxyRuntime(
+	resolver func(ctx context.Context, proxyID, rawAddress string) (string, error),
+	remover func(ctx context.Context, proxyID string),
+) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.proxyResolver = resolver
+	s.proxyRemover = remover
 }
 
 // RestrictToCodex is set during runtime construction, before the service handles requests.

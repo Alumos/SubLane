@@ -368,3 +368,100 @@ it('explains when the running backend lacks the bulk import route', async () => 
     'Bulk import is unavailable on the running backend. Update or restart SubLane, then try again.',
   )
 })
+
+it('renders protocol badge, Claude/ChatGPT exits, and AI routing rules dialog', async () => {
+  const proxies = [
+    {
+      id: 'meowx-1',
+      name: 'JP VLESS Node',
+      endpoint: 'vless://jp.example.com:443',
+      protocol: 'vless',
+      account_count: 1,
+      created_at: 1,
+      updated_at: 1,
+      checked_at: 1900000000,
+      reachable: true,
+      exit_ip: '203.0.113.10',
+      country: 'JP',
+      city: 'Tokyo',
+      latency_ms: 35,
+      claude_exit: {
+        reachable: true,
+        exit_ip: '198.51.100.77',
+        country: 'US',
+        colo: 'SJC',
+        latency_ms: 88,
+      },
+      openai_exit: {
+        reachable: true,
+        exit_ip: '203.0.113.10',
+        country: 'JP',
+        colo: 'NRT',
+        latency_ms: 41,
+      },
+    },
+  ]
+  const fetch = vi.fn().mockImplementation((url: string) => {
+    if (url === '/api/auth/state')
+      return Promise.resolve(response(authenticated))
+    if (url === '/api/proxies') return Promise.resolve(response({ proxies }))
+    if (url === '/api/proxies/meowx-1/ip-report')
+      return Promise.resolve(response({ error: 'ip_report_not_loaded' }, 404))
+    if (url === '/api/proxies/mihomo/status')
+      return Promise.resolve(
+        response({
+          available: true,
+          running: true,
+          binary_path: '/usr/local/bin/meowx-core',
+          active_nodes: 1,
+        }),
+      )
+    if (url === '/api/proxies/ai-rules')
+      return Promise.resolve(
+        response({
+          rule_set: {
+            claude_core: ['anthropic.com', 'claude.ai'],
+            claude_content: ['claudeusercontent.com'],
+            claude_telemetry: ['sentry.io'],
+            claude_keywords: ['datadog'],
+            claude_auth_third_party: ['accounts.google.com'],
+            anthropic_cidrs: ['160.79.104.0/21'],
+            anthropic_asns: ['399358'],
+            openai_domains: ['openai.com', 'chatgpt.com'],
+            openai_exact: ['openai.com.cdn.cloudflare.net'],
+          },
+          rules: [
+            'DOMAIN-SUFFIX,anthropic.com,Claude',
+            'IP-ASN,399358,Claude,no-resolve',
+            'DOMAIN-SUFFIX,openai.com,OpenAI',
+          ],
+        }),
+      )
+    return Promise.reject(new Error(`Unexpected request: ${url}`))
+  })
+  vi.stubGlobal('fetch', fetch)
+  render(
+    <App
+      router={createAppRouter(
+        createMemoryHistory({ initialEntries: ['/admin/proxies'] }),
+      )}
+    />,
+  )
+  const user = userEvent.setup()
+  await screen.findByText('JP VLESS Node')
+  expect(screen.getByText('vless')).toBeTruthy()
+  expect(screen.getByText('Claude exit')).toBeTruthy()
+  expect(screen.getByText('ChatGPT exit')).toBeTruthy()
+  expect(screen.getByText('198.51.100.77')).toBeTruthy()
+  expect(screen.getByText('Split exit')).toBeTruthy()
+
+  await user.click(
+    screen.getByRole('button', { name: 'AI rules & meowx-core' }),
+  )
+  const dialog = await screen.findByRole('dialog')
+  await within(dialog).findByText('Running')
+  expect(
+    within(dialog).getByText(/DOMAIN-SUFFIX,anthropic\.com,Claude/),
+  ).toBeTruthy()
+  expect(within(dialog).getByText(/IP-ASN,399358,Claude/)).toBeTruthy()
+})

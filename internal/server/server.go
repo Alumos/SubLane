@@ -23,6 +23,7 @@ import (
 	"github.com/murongg/SubLane/internal/content"
 	"github.com/murongg/SubLane/internal/gateway"
 	"github.com/murongg/SubLane/internal/groups"
+	"github.com/murongg/SubLane/internal/mihomo"
 	"github.com/murongg/SubLane/internal/oauth"
 	"github.com/murongg/SubLane/internal/pricing"
 	"github.com/murongg/SubLane/internal/resets"
@@ -66,6 +67,7 @@ type Options struct {
 	Turnstile          *turnstile.Service
 	Updates            *updates.Service
 	Egress             *upstream.EgressGuard
+	Mihomo             *mihomo.Manager
 	ProxyCheck         func(context.Context, string) (upstream.ProxyCheck, error)
 }
 
@@ -275,7 +277,7 @@ func New(o Options) http.Handler {
 		})
 		management.Route("/accounts", accountManagement.register)
 		management.Route("/channels", (&channelHTTP{service: channels.New(o.Accounts), resources: o.Accounts, gateway: o.Gateway}).register)
-		management.Route("/proxies", (&proxyHTTP{service: o.Accounts, check: o.ProxyCheck}).register)
+		management.Route("/proxies", (&proxyHTTP{service: o.Accounts, check: o.ProxyCheck, egress: o.Egress, mihomo: o.Mihomo}).register)
 		management.Get("/requests", accountManagement.requests)
 		management.Get("/requests/filters", accountManagement.requestFilters)
 		management.Route("/allocations", allocationManagement.register)

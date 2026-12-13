@@ -33,6 +33,25 @@ RUN test -s /etc/ssl/certs/ca-certificates.crt \
     && addgroup -S sublane && adduser -S -G sublane sublane \
     && mkdir -m 0700 /data && chown sublane:sublane /data
 
+# Fetch prebuilt meowx-core (mihomo fork) matching TARGETARCH and verify its SHA-256 digest.
+# Defaults to the public upstream mmwx-group/meowx-core release; override MEOWX_CORE_REPO /
+# MEOWX_CORE_VERSION to bundle a custom fork (e.g. Alumos/meowx-core).
+FROM --platform=$BUILDPLATFORM alpine:3.23 AS meowx-core
+ARG TARGETARCH
+ARG MEOWX_CORE_REPO=mmwx-group/meowx-core
+ARG MEOWX_CORE_VERSION=v0.6.1
+RUN apk add --no-cache curl gzip ca-certificates \
+    && mkdir -p /out \
+    && if [ "${TARGETARCH}" = "amd64" ] || [ "${TARGETARCH}" = "arm64" ]; then \
+         BASE="https://github.com/${MEOWX_CORE_REPO}/releases/download/${MEOWX_CORE_VERSION}" \
+         && ASSET="meowx-core-linux-${TARGETARCH}.gz" \
+         && curl -fsSL "${BASE}/${ASSET}" -o "/tmp/${ASSET}" \
+         && curl -fsSL "${BASE}/sha256sums.txt" -o /tmp/sha256sums.txt \
+         && (cd /tmp && grep " ${ASSET}\$" sha256sums.txt | sha256sum -c -) \
+         && gzip -dc "/tmp/${ASSET}" > /out/meowx-core \
+         && chmod 0755 /out/meowx-core; \
+       fi
+
 FROM alpine:3.23 AS runtime
 ARG VERSION=0.1.0-dev
 ARG REVISION=unknown
@@ -50,6 +69,7 @@ COPY --from=runtime-files /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-c
 COPY --from=runtime-files --chown=sublane:sublane /data /data
 WORKDIR /app
 COPY --from=backend /out/sublane /usr/local/bin/sublane
+COPY --from=meowx-core /out/ /usr/local/bin/
 COPY LICENSE THIRD_PARTY_NOTICES.md ./
 COPY licenses/ ./licenses/
 USER sublane:sublane

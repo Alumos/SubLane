@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net"
 	"net/url"
 	"strconv"
@@ -15,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/murongg/SubLane/internal/audit"
+	"github.com/murongg/SubLane/internal/mihomo"
 	"github.com/murongg/SubLane/internal/storage/db"
 )
 
@@ -28,21 +30,24 @@ var (
 )
 
 type Proxy struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	Endpoint      string `json:"endpoint"`
-	AccountCount  int64  `json:"account_count"`
-	CreatedAt     int64  `json:"created_at"`
-	UpdatedAt     int64  `json:"updated_at"`
-	CheckedAt     int64  `json:"checked_at"`
-	Reachable     bool   `json:"reachable"`
-	ExitIP        string `json:"exit_ip"`
-	Country       string `json:"country"`
-	Region        string `json:"region"`
-	City          string `json:"city"`
-	LatencyMS     int64  `json:"latency_ms"`
-	CheckError    string `json:"check_error"`
-	PruneEligible bool   `json:"prune_eligible"`
+	ID            string             `json:"id"`
+	Name          string             `json:"name"`
+	Protocol      string             `json:"protocol,omitempty"`
+	Endpoint      string             `json:"endpoint"`
+	AccountCount  int64              `json:"account_count"`
+	CreatedAt     int64              `json:"created_at"`
+	UpdatedAt     int64              `json:"updated_at"`
+	CheckedAt     int64              `json:"checked_at"`
+	Reachable     bool               `json:"reachable"`
+	ExitIP        string             `json:"exit_ip"`
+	Country       string             `json:"country"`
+	Region        string             `json:"region"`
+	City          string             `json:"city"`
+	LatencyMS     int64              `json:"latency_ms"`
+	CheckError    string             `json:"check_error"`
+	PruneEligible bool               `json:"prune_eligible"`
+	ClaudeExit    *AIExitObservation `json:"claude_exit,omitempty"`
+	OpenAIExit    *AIExitObservation `json:"openai_exit,omitempty"`
 }
 
 type ProxyObservation struct {
@@ -76,15 +81,66 @@ func parseProxy(address string) (*url.URL, error) {
 	return u, nil
 }
 
+type parsedProxySpec struct {
+	canonicalAddr string
+	endpoint      string
+	protocol      string
+	suggestedName string
+}
+
+func parseAnyProxy(raw string) (parsedProxySpec, error) {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) == 0 || len(trimmed) > 32<<10 {
+		return parsedProxySpec{}, ErrProxyInput
+	}
+	if mihomo.IsNodeURI(trimmed) || strings.Contains(trimmed, "\n") || strings.HasPrefix(trimmed, "{") {
+		node, err := mihomo.ParseSingle(trimmed)
+		if err != nil {
+			return parsedProxySpec{}, ErrProxyInput
+		}
+		encoded, err := node.Encode()
+		if err != nil {
+			return parsedProxySpec{}, ErrProxyInput
+		}
+		name := node.Name
+		if name == "" {
+			name = fmt.Sprintf("%s-%s", node.Protocol, node.Server)
+		}
+		return parsedProxySpec{
+			canonicalAddr: encoded,
+			endpoint:      node.EndpointSummary(),
+			protocol:      node.Protocol,
+			suggestedName: name,
+		}, nil
+	}
+	u, err := parseProxy(raw)
+	if err != nil {
+		return parsedProxySpec{}, err
+	}
+	return parsedProxySpec{
+		canonicalAddr: raw,
+		endpoint:      u.Scheme + "://" + u.Host,
+		protocol:      u.Scheme,
+		suggestedName: u.Host,
+	}, nil
+}
+
 func (s *Service) openProxy(id string, encrypted []byte) (string, error) {
 	address, err := s.vault.Open("proxy:"+id, encrypted)
 	if err != nil {
 		return "", err
 	}
-	if _, err := parseProxy(string(address)); err != nil {
+	raw := string(address)
+	if mihomo.IsMihomoAddress(raw) {
+		if _, err := mihomo.Decode(raw); err != nil {
+			return "", ErrProxyInput
+		}
+		return raw, nil
+	}
+	if _, err := parseProxy(raw); err != nil {
 		return "", ErrProxyInput
 	}
-	return string(address), nil
+	return raw, nil
 }
 
 func (s *Service) proxyURL(ctx context.Context, id string) (string, error) {
@@ -95,7 +151,14 @@ func (s *Service) proxyURL(ctx context.Context, id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return s.openProxy(row.ID, row.Address)
+	raw, err := s.openProxy(row.ID, row.Address)
+	if err != nil {
+		return "", err
+	}
+	if mihomo.IsMihomoAddress(raw) && s.proxyResolver != nil {
+		return s.proxyResolver(ctx, row.ID, raw)
+	}
+	return raw, nil
 }
 
 // ProxyURL resolves a workspace-owned proxy for an OAuth exchange before the account exists.
@@ -111,6 +174,7 @@ func (s *Service) ListProxies(ctx context.Context) ([]Proxy, error) {
 	if err != nil {
 		return nil, err
 	}
+	aiExits := s.loadProxyAIExits(ctx)
 	result := make([]Proxy, 0, len(rows))
 	cutoff := s.now().Add(-30 * time.Minute).Unix()
 	for _, row := range rows {
@@ -118,20 +182,31 @@ func (s *Service) ListProxies(ctx context.Context) ([]Proxy, error) {
 		if err != nil {
 			return nil, err
 		}
-		u, _ := parseProxy(address)
-		result = append(result, Proxy{ID: row.ID, Name: row.Name, Endpoint: u.Scheme + "://" + u.Host, AccountCount: row.AccountCount, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, CheckedAt: row.CheckedAt, Reachable: row.Reachable != 0, ExitIP: row.ExitIp, Country: row.Country, Region: row.Region, City: row.City, LatencyMS: row.LatencyMs, CheckError: row.CheckError, PruneEligible: row.CheckedAt >= cutoff && row.Reachable == 0 && row.CheckError == "connection_failed" && row.AccountCount == 0})
+		spec, _ := parseAnyProxy(address)
+		item := Proxy{ID: row.ID, Name: row.Name, Protocol: spec.protocol, Endpoint: spec.endpoint, AccountCount: row.AccountCount, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, CheckedAt: row.CheckedAt, Reachable: row.Reachable != 0, ExitIP: row.ExitIp, Country: row.Country, Region: row.Region, City: row.City, LatencyMS: row.LatencyMs, CheckError: row.CheckError, PruneEligible: row.CheckedAt >= cutoff && row.Reachable == 0 && row.CheckError == "connection_failed" && row.AccountCount == 0}
+		if exits, ok := aiExits[row.ID]; ok {
+			item.ClaudeExit = exits.Claude
+			item.OpenAIExit = exits.OpenAI
+		}
+		result = append(result, item)
 	}
 	return result, nil
 }
 
 func (s *Service) CreateProxy(ctx context.Context, name, address string) (Proxy, error) {
-	name, err := NormalizeName(name)
-	if err != nil {
-		return Proxy{}, ErrProxyInput
-	}
-	u, err := parseProxy(address)
+	spec, err := parseAnyProxy(address)
 	if err != nil {
 		return Proxy{}, err
+	}
+	if strings.TrimSpace(name) == "" && spec.suggestedName != "" {
+		name = spec.suggestedName
+		if utf8.RuneCountInString(name) > 64 {
+			name = string([]rune(name)[:64])
+		}
+	}
+	name, err = NormalizeName(name)
+	if err != nil {
+		return Proxy{}, ErrProxyInput
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -141,7 +216,7 @@ func (s *Service) CreateProxy(ctx context.Context, name, address string) (Proxy,
 		return Proxy{}, err
 	}
 	id := hex.EncodeToString(idBytes)
-	sealed, err := s.vault.Seal("proxy:"+id, []byte(address))
+	sealed, err := s.vault.Seal("proxy:"+id, []byte(spec.canonicalAddr))
 	if err != nil {
 		return Proxy{}, err
 	}
@@ -171,7 +246,7 @@ func (s *Service) CreateProxy(ctx context.Context, name, address string) (Proxy,
 	if err := tx.Commit(); err != nil {
 		return Proxy{}, err
 	}
-	return Proxy{ID: id, Name: name, Endpoint: u.Scheme + "://" + u.Host, CreatedAt: now, UpdatedAt: now}, nil
+	return Proxy{ID: id, Name: name, Protocol: spec.protocol, Endpoint: spec.endpoint, CreatedAt: now, UpdatedAt: now}, nil
 }
 
 func (s *Service) UpdateProxy(ctx context.Context, id, name, address string) (Proxy, error) {
@@ -201,7 +276,7 @@ func (s *Service) UpdateProxy(ctx context.Context, id, name, address string) (Pr
 	if address == "" {
 		address = current
 	}
-	u, err := parseProxy(address)
+	spec, err := parseAnyProxy(address)
 	if err != nil {
 		return Proxy{}, err
 	}
@@ -215,8 +290,8 @@ func (s *Service) UpdateProxy(ctx context.Context, id, name, address string) (Pr
 		}
 	}
 	sealed := row.Address
-	if address != current {
-		sealed, err = s.vault.Seal("proxy:"+id, []byte(address))
+	if spec.canonicalAddr != current {
+		sealed, err = s.vault.Seal("proxy:"+id, []byte(spec.canonicalAddr))
 		if err != nil {
 			return Proxy{}, err
 		}
@@ -226,7 +301,7 @@ func (s *Service) UpdateProxy(ctx context.Context, id, name, address string) (Pr
 	if err != nil {
 		return Proxy{}, err
 	}
-	if address != current {
+	if spec.canonicalAddr != current {
 		// An in-flight discovery through the previous exit must not publish its model snapshot.
 		if err := q.InvalidateProxyCatalogs(ctx, &id); err != nil {
 			return Proxy{}, err
@@ -242,11 +317,20 @@ func (s *Service) UpdateProxy(ctx context.Context, id, name, address string) (Pr
 	if err := tx.Commit(); err != nil {
 		return Proxy{}, err
 	}
-	result := Proxy{ID: id, Name: name, Endpoint: u.Scheme + "://" + u.Host, AccountCount: count, CreatedAt: row.CreatedAt, UpdatedAt: now}
-	if address == current {
+	if spec.canonicalAddr != current && s.proxyRemover != nil {
+		s.proxyRemover(ctx, id)
+	}
+	result := Proxy{ID: id, Name: name, Protocol: spec.protocol, Endpoint: spec.endpoint, AccountCount: count, CreatedAt: row.CreatedAt, UpdatedAt: now}
+	if spec.canonicalAddr == current {
 		result.CheckedAt, result.Reachable, result.ExitIP = row.CheckedAt, row.Reachable != 0, row.ExitIp
 		result.Country, result.Region, result.City = row.Country, row.Region, row.City
 		result.LatencyMS, result.CheckError = row.LatencyMs, row.CheckError
+		if exits, ok := s.loadProxyAIExits(ctx)[id]; ok {
+			result.ClaudeExit = exits.Claude
+			result.OpenAIExit = exits.OpenAI
+		}
+	} else {
+		s.deleteProxyAIExits(ctx, id)
 	}
 	return result, nil
 }
@@ -256,43 +340,74 @@ func (s *Service) ImportProxies(ctx context.Context, raw string) ([]Proxy, error
 		return nil, ErrProxyInput
 	}
 	type item struct {
-		name, address, endpoint string
-		explicit                bool
+		name, address, endpoint, protocol string
+		explicit                          bool
 	}
 	items := []item{}
-	for _, line := range strings.Split(raw, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
+	// First check if the entire input is a Clash/mihomo YAML document or list of proxy objects.
+	trimmedRaw := strings.TrimSpace(raw)
+	if strings.HasPrefix(trimmedRaw, "proxies:") || strings.HasPrefix(trimmedRaw, "- ") || strings.HasPrefix(trimmedRaw, "{") {
+		if nodes, err := mihomo.ParseYAMLNodes(trimmedRaw); err == nil && len(nodes) > 0 {
+			if len(nodes) > 32 {
+				return nil, ErrProxyLimit
+			}
+			for _, node := range nodes {
+				encoded, err := node.Encode()
+				if err != nil {
+					return nil, ErrProxyInput
+				}
+				name := node.Name
+				if name == "" {
+					name = fmt.Sprintf("%s-%s", node.Protocol, node.Server)
+				}
+				if utf8.RuneCountInString(name) > 64 {
+					name = string([]rune(name)[:64])
+				}
+				items = append(items, item{
+					name:     name,
+					address:  encoded,
+					endpoint: node.EndpointSummary(),
+					protocol: node.Protocol,
+					explicit: false,
+				})
+			}
 		}
-		if len(items) == 32 {
-			return nil, ErrProxyLimit
-		}
-		name, address, explicit := strings.Cut(line, "|")
-		if !explicit {
-			address = name
-			name = ""
-		}
-		address = strings.TrimSpace(address)
-		if !strings.Contains(address, "://") {
-			address = "http://" + address
-		}
-		u, err := parseProxy(address)
-		if err != nil {
-			return nil, err
-		}
-		if explicit {
-			name, err = NormalizeName(name)
+	}
+	if len(items) == 0 {
+		for _, line := range strings.Split(raw, "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			if len(items) == 32 {
+				return nil, ErrProxyLimit
+			}
+			name, address, explicit := strings.Cut(line, "|")
+			if !explicit {
+				address = name
+				name = ""
+			}
+			address = strings.TrimSpace(address)
+			if !strings.Contains(address, "://") {
+				address = "http://" + address
+			}
+			spec, err := parseAnyProxy(address)
 			if err != nil {
-				return nil, ErrProxyInput
+				return nil, err
 			}
-		} else {
-			name = u.Host
-			if utf8.RuneCountInString(name) > 64 {
-				name = string([]rune(name)[:64])
+			if explicit {
+				name, err = NormalizeName(name)
+				if err != nil {
+					return nil, ErrProxyInput
+				}
+			} else {
+				name = spec.suggestedName
+				if utf8.RuneCountInString(name) > 64 {
+					name = string([]rune(name)[:64])
+				}
 			}
+			items = append(items, item{name: name, address: spec.canonicalAddr, endpoint: spec.endpoint, protocol: spec.protocol, explicit: explicit})
 		}
-		items = append(items, item{name: name, address: address, endpoint: u.Scheme + "://" + u.Host, explicit: explicit})
 	}
 	if len(items) == 0 {
 		return nil, ErrProxyInput
@@ -355,7 +470,7 @@ func (s *Service) ImportProxies(ctx context.Context, raw string) ([]Proxy, error
 		if n == 0 {
 			return nil, ErrProxyDuplicate
 		}
-		created = append(created, Proxy{ID: id, Name: name, Endpoint: entry.endpoint, CreatedAt: now, UpdatedAt: now})
+		created = append(created, Proxy{ID: id, Name: name, Protocol: entry.protocol, Endpoint: entry.endpoint, CreatedAt: now, UpdatedAt: now})
 	}
 	if err := audit.Record(ctx, q, "proxy.import", "proxy", ""); err != nil {
 		return nil, err
@@ -375,7 +490,17 @@ func (s *Service) ProxyCheckTarget(ctx context.Context, id string) (string, int6
 		return "", 0, err
 	}
 	address, err := s.openProxy(row.ID, row.Address)
-	return address, row.Revision, err
+	if err != nil {
+		return "", 0, err
+	}
+	if mihomo.IsMihomoAddress(address) && s.proxyResolver != nil {
+		resolved, rErr := s.proxyResolver(ctx, row.ID, address)
+		if rErr != nil {
+			return "", 0, rErr
+		}
+		return resolved, row.Revision, nil
+	}
+	return address, row.Revision, nil
 }
 
 func (s *Service) SaveProxyCheck(ctx context.Context, id string, revision int64, result ProxyObservation) (Proxy, error) {
@@ -412,12 +537,17 @@ func (s *Service) SaveProxyCheck(ctx context.Context, id string, revision int64,
 	if err != nil {
 		return Proxy{}, err
 	}
-	u, _ := parseProxy(address)
+	spec, _ := parseAnyProxy(address)
 	count, err := s.queries.CountProxyAccounts(ctx, &id)
 	if err != nil {
 		return Proxy{}, err
 	}
-	return Proxy{ID: id, Name: row.Name, Endpoint: u.Scheme + "://" + u.Host, AccountCount: count, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, CheckedAt: row.CheckedAt, Reachable: row.Reachable != 0, ExitIP: row.ExitIp, Country: row.Country, Region: row.Region, City: row.City, LatencyMS: row.LatencyMs, CheckError: row.CheckError}, nil
+	item := Proxy{ID: id, Name: row.Name, Protocol: spec.protocol, Endpoint: spec.endpoint, AccountCount: count, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, CheckedAt: row.CheckedAt, Reachable: row.Reachable != 0, ExitIP: row.ExitIp, Country: row.Country, Region: row.Region, City: row.City, LatencyMS: row.LatencyMs, CheckError: row.CheckError}
+	if exits, ok := s.loadProxyAIExits(ctx)[id]; ok {
+		item.ClaudeExit = exits.Claude
+		item.OpenAIExit = exits.OpenAI
+	}
+	return item, nil
 }
 
 func (s *Service) DeleteProxy(ctx context.Context, id string) error {
@@ -447,7 +577,14 @@ func (s *Service) DeleteProxy(ctx context.Context, id string) error {
 	if err := audit.Record(ctx, q, "proxy.delete", "proxy", id); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.deleteProxyAIExits(ctx, id)
+	if s.proxyRemover != nil {
+		s.proxyRemover(ctx, id)
+	}
+	return nil
 }
 
 func (s *Service) DeleteFailedProxies(ctx context.Context) (int64, error) {

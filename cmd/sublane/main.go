@@ -22,6 +22,7 @@ import (
 	"github.com/murongg/SubLane/internal/demo"
 	"github.com/murongg/SubLane/internal/gateway"
 	"github.com/murongg/SubLane/internal/metrics"
+	"github.com/murongg/SubLane/internal/mihomo"
 	"github.com/murongg/SubLane/internal/pricing"
 	"github.com/murongg/SubLane/internal/server"
 	"github.com/murongg/SubLane/internal/storage"
@@ -179,7 +180,9 @@ func run() error {
 	}
 	softwareUpdates := updates.New(version, cfg.UpdateDir, nil)
 	defer softwareUpdates.Close()
-	registry := &tenantRegistry{updates: softwareUpdates, metrics: telemetry, ctx: ctx, db: db, vault: cipher, auth: authentication,
+	mihomoManager := mihomo.NewManager(ctx, cfg.DataDir, "")
+	defer mihomoManager.Close()
+	registry := &tenantRegistry{updates: softwareUpdates, mihomo: mihomoManager, metrics: telemetry, ctx: ctx, db: db, vault: cipher, auth: authentication,
 		turnstile: loginVerification,
 		alerts:    notifications,
 		tenants:   tenancy, provider: provider, pricing: priceCatalog, versions: codexVersions, grokVersions: grokVersions, claudeVersions: claudeVersions, timeZone: timeZone,

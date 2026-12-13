@@ -15,6 +15,7 @@ import {
   ipReportOptions,
   ipScoreTier,
   refreshIPReport,
+  type AIExit,
   type IPReport,
   type Proxy,
 } from '@/lib/proxies'
@@ -57,6 +58,14 @@ function regionName(locale: string, code: string, fallback: string) {
   } catch {
     return fallback
   }
+}
+
+function formatAIExit(locale: string, exit: AIExit, fallbackLocation: string) {
+  const country = exit.country
+    ? regionName(locale, exit.country, exit.country)
+    : fallbackLocation
+  const parts = [country, exit.colo].filter(Boolean)
+  return parts.join(' · ')
 }
 
 // One card per proxy: connection facts and the exit IP report share each field exactly once.
@@ -209,6 +218,11 @@ export function ProxyCard({
             )}
           </Status>
         )}
+        {proxy.protocol && (
+          <span className="rounded-md bg-muted px-2 py-1 font-mono text-xs uppercase text-muted-foreground">
+            {proxy.protocol}
+          </span>
+        )}
         {proxy.reachable && (
           <span className="rounded-md bg-muted px-2 py-1 text-xs tabular-nums text-muted-foreground">
             {t('proxyLatency', { latency: proxy.latency_ms })}
@@ -326,6 +340,88 @@ export function ProxyCard({
               {t('ipReportVerdictLabel')}
             </dt>
             <dd className="break-words">{report.verdict}</dd>
+          </>
+        )}
+        {proxy.claude_exit && (
+          <>
+            <dt className="text-muted-foreground">
+              {t('proxyClaudeExitLabel')}
+            </dt>
+            <dd className="space-y-0.5 break-words">
+              {proxy.claude_exit.reachable ? (
+                <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                  <span>
+                    {formatAIExit(
+                      locale,
+                      proxy.claude_exit,
+                      t('proxyLocationUnknown'),
+                    )}
+                  </span>
+                  {proxy.claude_exit.exit_ip && (
+                    <span className="font-mono text-muted-foreground">
+                      {proxy.claude_exit.exit_ip}
+                    </span>
+                  )}
+                  {proxy.claude_exit.latency_ms > 0 && (
+                    <span className="tabular-nums text-muted-foreground">
+                      {t('proxyLatency', {
+                        latency: proxy.claude_exit.latency_ms,
+                      })}
+                    </span>
+                  )}
+                  {proxy.exit_ip &&
+                    proxy.claude_exit.exit_ip &&
+                    proxy.claude_exit.exit_ip !== proxy.exit_ip && (
+                      <Status kind="info">{t('proxySplitExit')}</Status>
+                    )}
+                </div>
+              ) : (
+                <span className="text-warning">
+                  {t('proxyAIExitUnreachable')}
+                </span>
+              )}
+            </dd>
+          </>
+        )}
+        {proxy.openai_exit && (
+          <>
+            <dt className="text-muted-foreground">
+              {t('proxyOpenAIExitLabel')}
+            </dt>
+            <dd className="space-y-0.5 break-words">
+              {proxy.openai_exit.reachable ? (
+                <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                  <span>
+                    {formatAIExit(
+                      locale,
+                      proxy.openai_exit,
+                      t('proxyLocationUnknown'),
+                    )}
+                  </span>
+                  {proxy.openai_exit.exit_ip && (
+                    <span className="font-mono text-muted-foreground">
+                      {proxy.openai_exit.exit_ip}
+                    </span>
+                  )}
+                  {proxy.openai_exit.latency_ms > 0 && (
+                    <span className="tabular-nums text-muted-foreground">
+                      {t('proxyLatency', {
+                        latency: proxy.openai_exit.latency_ms,
+                      })}
+                    </span>
+                  )}
+                  {proxy.exit_ip &&
+                    proxy.openai_exit.exit_ip &&
+                    proxy.openai_exit.exit_ip !== proxy.exit_ip && (
+                      <Status kind="info">{t('proxySplitExit')}</Status>
+                    )}
+                </div>
+              ) : (
+                <span className="text-warning">
+                  {t('proxyAIExitUnreachable')}
+                </span>
+              )}
+            </dd>
           </>
         )}
         <dt className="text-muted-foreground">{t('proxyBoundAccounts')}</dt>
