@@ -33,6 +33,7 @@ func (h *accountHTTP) register(router chi.Router) {
 		accounts.Get("/{id}/fingerprint", h.fingerprint)
 		accounts.Put("/{id}/fingerprint", h.setFingerprint)
 		accounts.Delete("/{id}/fingerprint", h.resetFingerprint)
+		accounts.Post("/{id}/share-device", h.shareDevice)
 		accounts.Post("/{id}/resume", h.resume)
 		accounts.Post("/import", h.importCredential)
 		accounts.Post("/api-key", h.saveAPIKey)
@@ -244,6 +245,8 @@ func (h *accountHTTP) setFingerprint(w http.ResponseWriter, r *http.Request) {
 		Arch           string `json:"arch"`
 		RuntimeVersion string `json:"runtime_version"`
 		PackageVersion string `json:"package_version"`
+		CCVersion      string `json:"cc_version"`
+		AllowedRegions string `json:"allowed_regions"`
 		Mode           string `json:"mode"`
 		TLS            bool   `json:"tls"`
 	}
@@ -253,12 +256,29 @@ func (h *accountHTTP) setFingerprint(w http.ResponseWriter, r *http.Request) {
 	if input.Mode == "" {
 		input.Mode = "off"
 	}
-	fingerprint, err := h.service.SetFingerprint(r.Context(), chi.URLParam(r, "id"), accounts.ClientProfile{Platform: input.Platform, OS: input.OS, Arch: input.Arch, RuntimeVersion: input.RuntimeVersion, PackageVersion: input.PackageVersion}, accounts.ClientIdentity{Mode: input.Mode, TLS: input.TLS})
+	fingerprint, err := h.service.SetFingerprint(r.Context(), chi.URLParam(r, "id"), accounts.ClientProfile{
+		Platform:       input.Platform,
+		OS:             input.OS,
+		Arch:           input.Arch,
+		RuntimeVersion: input.RuntimeVersion,
+		PackageVersion: input.PackageVersion,
+		CCVersion:      input.CCVersion,
+		AllowedRegions: input.AllowedRegions,
+	}, accounts.ClientIdentity{Mode: input.Mode, TLS: input.TLS})
 	if err != nil {
 		accountError(w, err)
 		return
 	}
 	writeJSON(w, 200, fingerprint)
+}
+
+func (h *accountHTTP) shareDevice(w http.ResponseWriter, r *http.Request) {
+	cfg, err := h.service.ShareClaudeAccountDevice(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		accountError(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"config": cfg})
 }
 
 func (h *accountHTTP) resetFingerprint(w http.ResponseWriter, r *http.Request) {

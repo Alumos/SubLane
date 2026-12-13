@@ -15,7 +15,7 @@ import (
 
 func temporaryStatus(status int) bool {
 	switch status {
-	case 408, 500, 502, 503, 504:
+	case 408, 500, 502, 503, 504, 529:
 		return true
 	}
 	return false

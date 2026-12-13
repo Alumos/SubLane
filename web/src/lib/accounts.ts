@@ -147,6 +147,8 @@ const fingerprintProfileSchema = z.object({
   arch: z.string().max(32).default(''),
   runtime_version: z.string().max(32).default(''),
   package_version: z.string().max(32).default(''),
+  cc_version: z.string().max(32).default(''),
+  allowed_regions: z.string().max(256).default(''),
 })
 const fingerprintSchema = z.object({
   provider: z.enum(['codex', 'claude']),
@@ -191,6 +193,13 @@ export function resetAccountFingerprint(input: {
     `/api/accounts/${encodeURIComponent(input.id)}/fingerprint`,
     fingerprintSchema,
     { method: 'DELETE', body: JSON.stringify({ device: input.device }) },
+  )
+}
+export function shareAccountDevice(id: string) {
+  return request(
+    `/api/accounts/${encodeURIComponent(id)}/share-device`,
+    z.object({ config: z.unknown() }),
+    { method: 'POST', body: '{}' },
   )
 }
 export function deleteAccount(id: string) {

@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -39,9 +40,50 @@ func trackExchange(stream *upstream.Stream, entry *observation, upstreamCtx cont
 			entry.quota = &value
 		}
 	}
+	if entry.record.Provider == "claude" {
+		if value, ok := upstream.ClaudeQuotaFromHeaders(stream.Header, entry.service.now()); ok {
+			value.ReadStartedAt = entry.quotaReadStartedAt
+			entry.quota = &value
+		}
+	}
 	if status < 200 || status >= 300 {
 		x.outcome, x.code, x.penalty = statusOutcome(int(status))
 		x.retry = stream.Header.Get("Retry-After")
+		if entry.record.Provider == "claude" {
+			var errBody []byte
+			if x.raw != nil {
+				if snippet, err := io.ReadAll(io.LimitReader(x.raw, 16<<10)); err == nil {
+					errBody = snippet
+					orig := x.raw
+					x.raw = struct {
+						io.Reader
+						io.Closer
+					}{
+						Reader: io.MultiReader(bytes.NewReader(snippet), orig),
+						Closer: orig,
+					}
+				}
+			}
+			var cached *upstream.Usage
+			if entry.service != nil && entry.service.usage != nil {
+				entry.service.usage.mu.Lock()
+				if item := entry.service.usage.entries[entry.record.AccountID]; item != nil {
+					cached = item.snapshot
+				}
+				entry.service.usage.mu.Unlock()
+			}
+			if exhausted, resetAt, reason := upstream.DetectClaudeExhaustion(int(status), stream.Header, errBody, cached, entry.service.now()); exhausted {
+				x.outcome = "error"
+				x.code = "quota_exhausted"
+				x.penalty = "quota_exhausted"
+				entry.claudeSealUntil = resetAt
+				entry.claudeSealReason = reason
+			} else if status == 403 {
+				x.penalty = "claude_forbidden"
+			} else if status >= 500 || status == 529 {
+				x.penalty = "claude_server_error"
+			}
+		}
 	}
 	stream.Body = &exchangeBody{x: x}
 	// A detached Codex stream remains readable until its bounded upstream context ends.

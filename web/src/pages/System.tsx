@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Outlet, useRouterState } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 import { ClientVersion } from '@/components/ClientVersion'
+import { ClaudeAntiBanSettings } from '@/components/ClaudeAntiBanSettings'
 import { TimeZoneSettings } from '@/components/TimeZoneSettings'
 import { TurnstileSettings } from '@/components/TurnstileSettings'
 import { WorkspaceAlerts } from '@/components/WorkspaceAlerts'
@@ -49,6 +50,7 @@ export function ClientVersions() {
           provider={provider}
         />
       ))}
+      <ClaudeAntiBanSettings key={`${user.id}-antiban`} userID={user.id} />
     </>
   ) : null
 }

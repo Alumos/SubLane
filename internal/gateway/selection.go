@@ -46,6 +46,9 @@ func (s *Service) selectAllocationAccount(ctx context.Context, userID, groupID i
 			return "", digest, err
 		}
 	}
+	// Resolve Claude egress blocks BEFORE opening the SQLite transaction to avoid nested DB
+	// queries deadlocking on single-connection SQLite pools.
+	claudeEgressBlocks := s.prepareClaudeEgressBlocks(ctx)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", digest, err
@@ -256,6 +259,9 @@ func (s *Service) selectAllocationAccount(ctx context.Context, userID, groupID i
 				if model != "" && !policy.AllowsResource(bound.Provider, model) {
 					return ErrModelNotAllowed
 				}
+				if err := claudeEgressBlocks[bound.ID]; err != nil {
+					return err
+				}
 				if err := s.accountAdmission(*bound); err != nil {
 					return err
 				}
@@ -335,6 +341,7 @@ func (s *Service) selectAllocationAccount(ctx context.Context, userID, groupID i
 	var cooling, quotaWait int64
 	var coolingModel string
 	var allocationErr error
+	var egressErr error
 	for _, account := range available {
 		if !s.accounts.ProviderEnabled(account.Provider) || !policy.AllowsProvider(account.Provider) || !allowed[account.ID] || !account.Enabled || account.Status == "reauth_required" || (provider != "" && account.Provider != provider) || (kind.codexOnly() && account.Provider != "codex") || (failoverProvider != "" && account.Provider != failoverProvider) {
 			if !s.accounts.ProviderEnabled(account.Provider) || !account.Enabled || account.Status == "reauth_required" {
@@ -363,6 +370,11 @@ func (s *Service) selectAllocationAccount(ctx context.Context, userID, groupID i
 				route.Exclusions.Model = min(maxRouteCount, route.Exclusions.Model+1)
 				continue
 			}
+		}
+		if err := claudeEgressBlocks[account.ID]; err != nil {
+			route.Exclusions.Unavailable = min(maxRouteCount, route.Exclusions.Unavailable+1)
+			egressErr = err
+			continue
 		}
 		if err := s.accountAdmission(account); err != nil {
 			route.Exclusions.reject(err)
@@ -436,6 +448,9 @@ func (s *Service) selectAllocationAccount(ctx context.Context, userID, groupID i
 		// A conversation that found nowhere to move reports why its own account failed.
 		if failoverFrom != nil {
 			return existingAccount, digest, failoverFrom
+		}
+		if egressErr != nil && !busy && cooling == 0 && quotaWait == 0 && allocationErr == nil {
+			return "", digest, egressErr
 		}
 		if allocationErr != nil {
 			return "", digest, allocationErr

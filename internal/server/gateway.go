@@ -44,6 +44,7 @@ func (h *keyHTTP) registerGateway(router chi.Router) {
 		messages.Use(nativeIdentity, h.requireMessagesKey)
 		routeErrorsWith(messages, writeMessagesError)
 		messages.Post("/", func(w http.ResponseWriter, r *http.Request) { h.proxy(w, r, gateway.Messages) })
+		messages.Post("/count_tokens", h.countTokens)
 	})
 }
 
@@ -88,6 +89,60 @@ func (h *keyHTTP) models(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"object": "list", "data": models})
+}
+
+func (h *keyHTTP) countTokens(w http.ResponseWriter, r *http.Request) {
+	fail, writeError := gatewayWriters(gateway.Messages)
+	if h.gateway == nil {
+		writeError(w, 501, "gateway_not_configured")
+		return
+	}
+	principal, _ := r.Context().Value(keyPrincipalKey{}).(apikey.Principal)
+	r = r.WithContext(gateway.WithRequestIdentity(r.Context(), principal.KeyID, "http"))
+	w.Header().Set("X-Request-ID", gateway.RequestID(r.Context()))
+	release, err := h.gateway.Acquire()
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	defer release()
+	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || media != "application/json" {
+		writeError(w, 415, "json_required")
+		return
+	}
+	controller := http.NewResponseController(w)
+	r.Body = http.MaxBytesReader(w, r.Body, h.gateway.MaxRequestBody())
+	raw, err := readRequestBody(controller, r.Body)
+	if err != nil {
+		var limit *http.MaxBytesError
+		if errors.As(err, &limit) {
+			writeError(w, 413, "request_too_large")
+		} else {
+			fail(w, errRequestBodyRead)
+		}
+		return
+	}
+	policy := h.gateway.Policy()
+	ctx, cancel := context.WithTimeout(r.Context(), policy.RequestTimeout)
+	defer cancel()
+	resp, err := h.gateway.CountTokens(ctx, principal.UserID, principal.GroupID, raw, r.Header)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	defer resp.Body.Close()
+	upstream.CopyClaudeResponseHeaders(w.Header(), resp.Header)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		fail(w, &upstream.UpstreamError{Status: resp.StatusCode, RetryAfter: resp.Header.Get("Retry-After")})
+		return
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, int64(upstream.MaxBody)+1))
+	if err != nil || len(data) > upstream.MaxBody || !json.Valid(data) {
+		fail(w, upstream.ErrResponse)
+		return
+	}
+	writeRawJSON(w, data)
 }
 
 func (h *keyHTTP) proxy(w http.ResponseWriter, r *http.Request, kind gateway.Kind) {
@@ -204,8 +259,14 @@ func (h *keyHTTP) proxy(w http.ResponseWriter, r *http.Request, kind gateway.Kin
 	}
 	defer result.Body.Close()
 	if result.StatusCode < 200 || result.StatusCode >= 300 {
+		if kind == gateway.Messages {
+			upstream.CopyClaudeResponseHeaders(w.Header(), result.Header)
+		}
 		fail(w, &upstream.UpstreamError{Status: result.StatusCode, RetryAfter: result.Header.Get("Retry-After")})
 		return
+	}
+	if kind == gateway.Messages {
+		upstream.CopyClaudeResponseHeaders(w.Header(), result.Header)
 	}
 	if kind == gateway.Compact || kind.IsImage() || (kind == gateway.Messages || kind.IsGemini()) && !flags.Stream {
 		limit := upstream.MaxBody
@@ -342,6 +403,10 @@ func writeSSE(w io.Writer, data []byte, named bool) error {
 }
 
 func gatewayFailure(err error) (int, string) {
+	var guard *upstream.ClaudeGuardError
+	if errors.As(err, &guard) {
+		return guard.Status, guard.Code
+	}
 	var rejected *upstream.UpstreamError
 	switch {
 	case errors.Is(err, errRequestBodyTimeout):
@@ -497,6 +562,18 @@ func gatewayErrorMessage(code string) string {
 	}
 	if code == "content_policy_blocked" {
 		return "content_policy_blocked: Request blocked by workspace content rules. It was not sent upstream. Remove the sensitive content or contact your workspace administrator."
+	}
+	if code == "header_guard_rejected" || code == "not_claude_code" {
+		return "This API key only accepts requests from the official Claude Code client."
+	}
+	if code == "stego_marker_detected" {
+		return "Request blocked: steganography marker detected in date line. Upgrade Claude Code or enable strip mode."
+	}
+	if code == "context_window_exceeded" {
+		return "Estimated input tokens exceed the configured model context window. Run /compact or start a new session."
+	}
+	if code == "egress_blocked" {
+		return "Upstream traffic blocked by egress guard: proxy exit failed region or proxy verification."
 	}
 	return strings.ReplaceAll(code, "_", " ")
 }

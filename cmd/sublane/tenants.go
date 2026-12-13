@@ -164,7 +164,7 @@ func (r *tenantRegistry) acquire(id int64) *tenantRuntime {
 		Groups: groups.NewForTenant(r.db, id), Tenants: r.tenants, TenantID: id,
 		PublicURL: r.publicURL, TrustedProxies: r.trustedProxies, LoginLimiter: r.loginLimiter, EnrollmentLimiter: r.enrollmentLimiter,
 		CodexVersions: codexVersions, GrokVersions: grokVersions, ClaudeVersions: claudeVersions, TimeZone: r.timeZone,
-		Turnstile: r.turnstile, Updates: r.updates,
+		Turnstile: r.turnstile, Updates: r.updates, Egress: r.provider.EgressGuard(),
 	})
 	if r.runtimes == nil {
 		r.runtimes = make(map[int64]*tenantRuntime)

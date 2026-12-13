@@ -64,7 +64,7 @@ func (c *Client) providerTokens(ctx context.Context, provider, code, state, veri
 	if provider == "antigravity" {
 		return c.antigravityTokens(ctx, code, old)
 	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	ctx, cancel := context.WithTimeout(WithProxyURL(ctx, old.ProxyURL), 30*time.Second)
 	defer cancel()
 	endpoint := "https://platform.claude.com/v1/oauth/token"
 	contentType := "application/json"
@@ -97,13 +97,22 @@ func (c *Client) providerTokens(ctx context.Context, provider, code, state, veri
 		return accounts.Credential{}, err
 	}
 	req.Header.Set("Content-Type", contentType)
-	req.Header.Set("Accept", "application/json")
+	// Match real Claude Code's OAuth token exchange/refresh request verbatim: only Content-Type,
+	// stripping Go's default "Go-http-client/1.1" User-Agent and avoiding extra headers.
+	if provider == "claude" {
+		req.Header["User-Agent"] = []string{}
+	} else {
+		req.Header.Set("Accept", "application/json")
+	}
 	response, err := c.http.Do(req)
 	if err != nil {
 		return accounts.Credential{}, ErrUpstream
 	}
 	defer response.Body.Close()
 	if response.StatusCode != 200 {
+		if provider == "claude" && response.StatusCode == http.StatusForbidden {
+			return accounts.Credential{}, ErrOAuthEgressBlocked
+		}
 		return accounts.Credential{}, tokenFailure(response)
 	}
 	body, err := readBounded(response.Body, 128<<10)
@@ -152,7 +161,14 @@ func (c *Client) providerTokens(ctx context.Context, provider, code, state, veri
 		}
 		req, _ := http.NewRequestWithContext(ctx, "GET", profileURL, nil)
 		req.Header.Set("Authorization", "Bearer "+next.AccessToken)
-		req.Header.Set("Anthropic-Beta", "oauth-2025-04-20")
+		if provider == "claude" {
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Cache-Control", "no-cache")
+			req.Header.Set("Anthropic-Version", "2023-06-01")
+			req.Header.Set("User-Agent", claudeUserAgent(c.currentClaudeVersion()))
+		} else {
+			req.Header.Set("Anthropic-Beta", "oauth-2025-04-20")
+		}
 		response, err := c.http.Do(req)
 		if err != nil {
 			return accounts.Credential{}, ErrUpstream
