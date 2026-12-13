@@ -8,6 +8,7 @@ import (
 
 	"github.com/murongg/SubLane/internal/accounts"
 	"github.com/murongg/SubLane/internal/allocations"
+	"github.com/murongg/SubLane/internal/upstream"
 )
 
 // Quota failover lets a resource group move an existing Responses conversation off an account that
@@ -25,11 +26,14 @@ const failoverCooldownSeconds = 300
 func failoverCause(err error) bool {
 	var quota *QuotaError
 	var cooling *CoolingError
+	var guard *upstream.ClaudeGuardError
 	switch {
 	case errors.As(err, &quota):
 		return true
 	case errors.As(err, &cooling):
 		return cooling.RetryAfter >= failoverCooldownSeconds
+	case errors.As(err, &guard) && guard.Code == "egress_blocked":
+		return true
 	}
 	return errors.Is(err, accounts.ErrDisabled) || errors.Is(err, accounts.ErrReauthorize) || errors.Is(err, accounts.ErrNotFound) ||
 		errors.Is(err, ErrAffinityUnavailable) || errors.Is(err, allocations.ErrQuota)
@@ -88,6 +92,41 @@ func (item stateItem) encrypted() bool {
 
 func newQuotaFailover(input map[string]json.RawMessage, kind Kind) *quotaFailover {
 	carrier := &quotaFailover{}
+	if kind == Messages {
+		// Claude Messages conversations can safely fail over across accounts in the same group;
+		// fingerprint any thinking/redacted_thinking signatures so foreign signatures can be stripped.
+		var msgs []struct {
+			Content json.RawMessage `json:"content"`
+		}
+		if json.Unmarshal(input["messages"], &msgs) == nil {
+			seen := map[stateDigest]bool{}
+			for _, msg := range msgs {
+				var blocks []struct {
+					Type      string          `json:"type"`
+					Signature json.RawMessage `json:"signature"`
+					Data      json.RawMessage `json:"data"`
+				}
+				if json.Unmarshal(msg.Content, &blocks) != nil {
+					continue
+				}
+				for _, b := range blocks {
+					if b.Type == "thinking" && len(b.Signature) > 0 && string(b.Signature) != "null" {
+						if d := fingerprint(b.Signature); !seen[d] {
+							seen[d] = true
+							carrier.Present = append(carrier.Present, d)
+						}
+					} else if b.Type == "redacted_thinking" && len(b.Data) > 0 && string(b.Data) != "null" {
+						if d := fingerprint(b.Data); !seen[d] {
+							seen[d] = true
+							carrier.Present = append(carrier.Present, d)
+						}
+					}
+				}
+			}
+		}
+		carrier.Movable = true
+		return carrier
+	}
 	if kind != Responses && kind != Compact {
 		return carrier
 	}
@@ -149,6 +188,44 @@ func mergeForeignState(stored []byte, present []stateDigest) (map[stateDigest]bo
 func stripForeignState(input map[string]json.RawMessage, strip map[stateDigest]bool) error {
 	if len(strip) == 0 {
 		return nil
+	}
+	// Strip foreign Claude thinking / redacted_thinking blocks if this is a Messages payload.
+	if rawMsgs, ok := input["messages"]; ok && len(rawMsgs) > 0 {
+		var msgs []map[string]json.RawMessage
+		if json.Unmarshal(rawMsgs, &msgs) == nil {
+			changed := false
+			for i := range msgs {
+				var blocks []json.RawMessage
+				if json.Unmarshal(msgs[i]["content"], &blocks) != nil {
+					continue
+				}
+				kept := blocks[:0]
+				for _, raw := range blocks {
+					var b struct {
+						Type      string          `json:"type"`
+						Signature json.RawMessage `json:"signature"`
+						Data      json.RawMessage `json:"data"`
+					}
+					if json.Unmarshal(raw, &b) == nil {
+						if b.Type == "thinking" && len(b.Signature) > 0 && strip[fingerprint(b.Signature)] {
+							changed = true
+							continue
+						}
+						if b.Type == "redacted_thinking" && len(b.Data) > 0 && strip[fingerprint(b.Data)] {
+							changed = true
+							continue
+						}
+					}
+					kept = append(kept, raw)
+				}
+				if len(kept) != len(blocks) {
+					msgs[i]["content"], _ = json.Marshal(kept)
+				}
+			}
+			if changed {
+				input["messages"], _ = json.Marshal(msgs)
+			}
+		}
 	}
 	var items []json.RawMessage
 	if json.Unmarshal(input["input"], &items) != nil {

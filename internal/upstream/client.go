@@ -54,6 +54,7 @@ type Client struct {
 	grokVersion       func() string
 	claudeVersion     func() string
 	maxRequestBody    int64
+	egress            *EgressGuard
 }
 
 type Options struct {
@@ -113,11 +114,12 @@ func NewWithOptions(opts Options) *Client {
 		}
 		inferenceTransport = inference
 	}
+	httpClient := &http.Client{
+		Transport:     &proxyTransport{base: transport},
+		CheckRedirect: func(r *http.Request, via []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	return &Client{
-		http: &http.Client{
-			Transport:     &proxyTransport{base: transport},
-			CheckRedirect: func(r *http.Request, via []*http.Request) error { return http.ErrUseLastResponse },
-		},
+		http:           httpClient,
 		inference:      &http.Client{Transport: &proxyTransport{base: inferenceTransport}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		tokenURL:       "https://auth.openai.com/oauth/token",
 		baseURL:        "https://chatgpt.com/backend-api/codex",
@@ -126,8 +128,12 @@ func NewWithOptions(opts Options) *Client {
 		grokVersion:    opts.GrokVersion,
 		claudeVersion:  opts.ClaudeVersion,
 		maxRequestBody: requestBodyLimit(opts.MaxRequestBody),
+		egress:         NewEgressGuard(httpClient, DefaultEgressProbeURL),
 	}
 }
+
+// EgressGuard returns the client's Cloudflare /cdn-cgi/trace dual-probe egress guard.
+func (c *Client) EgressGuard() *EgressGuard { return c.egress }
 
 func (c *Client) MaxRequestBody() int64 {
 	return requestBodyLimit(c.maxRequestBody)

@@ -20,6 +20,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/murongg/SubLane/internal/accounts"
+	"github.com/murongg/SubLane/internal/logging"
 	sdkapi "github.com/router-for-me/CLIProxyAPI/v8/sdk/api"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy"
 	core "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
@@ -298,8 +299,39 @@ func (c *Client) runSDK(ctx context.Context, credential accounts.Credential, bod
 			return nil, err
 		}
 	}
+	var claudeExec *ClaudeExecutionOptions
+	if credential.Kind() == "claude" {
+		execOpts, hasExec := ClaudeExecutionFromContext(ctx)
+		if !hasExec {
+			execOpts = ClaudeExecutionOptions{
+				Config:      accounts.DefaultClaudeAntiBanConfig(),
+				DeviceID:    accounts.ClaudeDeviceID(credential),
+				AccountUUID: accounts.ClaudeAccountUUID(credential),
+				AccountID:   credential.AccountID,
+			}
+		}
+		if execOpts.DeviceID == "" {
+			execOpts.DeviceID = accounts.ClaudeDeviceID(credential)
+		}
+		if execOpts.AccountUUID == "" {
+			execOpts.AccountUUID = accounts.ClaudeAccountUUID(credential)
+		}
+		if execOpts.AccountID == "" {
+			execOpts.AccountID = credential.AccountID
+		}
+		if execOpts.SessionID == "" {
+			sid, _ := ResolveClaudeSessionID(nil, headers, body, execOpts.KeySeed, execOpts.AccountID, execOpts.Config.SessionIDTTLSec)
+			execOpts.SessionID = sid
+		}
+		if execOpts.DeviceID != "" {
+			credential = accounts.WithClaudeDeviceID(credential, execOpts.DeviceID)
+		}
+		claudeExec = &execOpts
+	}
 	version := c.codexVersion()
 	transport := c.executionTransport(credential, headers, body)
+	transport.claudeExec = claudeExec
+	transport.claudeDefaultVer = c.currentClaudeVersion()
 	if credential.Kind() == "codex" {
 		transport.codex = newCodexIdentity(credential, headers)
 		body = transport.codex.rewriteBody(body)
@@ -336,9 +368,22 @@ func (c *Client) runSDK(ctx context.Context, credential accounts.Credential, bod
 		}
 	}
 	clean := make(http.Header)
-	for _, key := range []string{"Version", "X-Codex-Turn-Metadata", "X-Client-Request-Id", "Session_id", "X-Codex-Beta-Features", "Anthropic-Version", "Anthropic-Beta"} {
-		if value := headers.Get(key); len(value) > 0 && len(value) <= 1024 {
-			clean.Set(key, value)
+	if credential.Kind() == "claude" {
+		// Preserve native Claude Code headers so the SDK detects real Claude Code clients,
+		// avoids forced cloaking, and keeps Stainless/session/subagent headers intact.
+		for _, key := range claudeInboundPassHeaders {
+			if value := getHeaderCI(headers, key); len(value) > 0 && len(value) <= 4096 {
+				clean.Set(key, value)
+			}
+		}
+		if claudeExec != nil && claudeExec.SessionID != "" && clean.Get("X-Claude-Code-Session-Id") == "" {
+			clean.Set("X-Claude-Code-Session-Id", claudeExec.SessionID)
+		}
+	} else {
+		for _, key := range []string{"Version", "X-Codex-Turn-Metadata", "X-Client-Request-Id", "Session_id", "X-Codex-Beta-Features", "Anthropic-Version", "Anthropic-Beta"} {
+			if value := headers.Get(key); len(value) > 0 && len(value) <= 1024 {
+				clean.Set(key, value)
+			}
 		}
 	}
 	if credential.Kind() == "codex" {
@@ -396,16 +441,28 @@ func (c *Client) runSDK(ctx context.Context, credential accounts.Credential, bod
 func sdkFailureResponse(err error, transport *engineTransport) (*http.Response, error) {
 	if failure, ok := sdkError(err).(*UpstreamError); ok {
 		headers := make(http.Header)
+		var errBody []byte
+		if transport != nil {
+			transport.mu.Lock()
+			CopyClaudeResponseHeaders(headers, transport.lastHeaders)
+			errBody = bytes.Clone(transport.lastErrorBody)
+			transport.mu.Unlock()
+		}
 		wait := transport.retry()
 		if wait == "" {
 			wait = failure.RetryAfter
 		}
-		headers.Set("Retry-After", wait)
+		if wait != "" {
+			headers.Set("Retry-After", wait)
+		}
 		if model := transport.limitedModel(failure.Status); model != "" {
 			failure.LimitedModel, failure.RetryAfter = model, wait
 			return nil, failure
 		}
-		return &http.Response{StatusCode: failure.Status, Header: headers, Body: io.NopCloser(bytes.NewReader(nil))}, nil
+		return &http.Response{StatusCode: failure.Status, Header: headers, Body: io.NopCloser(bytes.NewReader(errBody))}, nil
+	}
+	if errors.Is(err, ErrStreamHeadFailed) {
+		return nil, ErrStreamHeadFailed
 	}
 	return nil, sdkError(err)
 }
@@ -425,6 +482,8 @@ type engineTransport struct {
 	codexPlatform        string
 	codex                *codexIdentity
 	claudeProfile        accounts.ClientProfile
+	claudeExec           *ClaudeExecutionOptions
+	claudeDefaultVer     string
 	grokVersion          string
 	base                 http.RoundTripper
 	mu                   sync.Mutex
@@ -434,6 +493,8 @@ type engineTransport struct {
 	rateModel            string
 	lastStatus           int
 	lastRequestID        string
+	lastHeaders          http.Header
+	lastErrorBody        []byte
 	failureKind          string
 	responseEpoch        uint64
 }
@@ -445,9 +506,20 @@ func (t *engineTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		applyCodexVersion(r.Header, t.codexVersion, t.codexPlatform)
 		t.codex.apply(r.Header)
 	}
+	askedClassifier := false
 	if t.provider == "claude" && r.URL.Host == "api.anthropic.com" {
-		// The account's own platform replaces the SDK's shared baseline; empty fields keep it.
-		r = applyClaudeProfile(r, t.claudeProfile)
+		// Apply account Stainless profile without duplicating wire-cased headers, keep ?beta=true,
+		// enforce Content-Length framing, and apply attribution/user_id/session/CCH alignment.
+		r = applyClaudeWireHeaders(r, t.claudeProfile)
+		r = applyClaudeExecution(r, t.claudeExec, t.claudeDefaultVer)
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/messages" && r.GetBody != nil {
+			if bodyReader, err := r.GetBody(); err == nil {
+				if snippet, err := io.ReadAll(io.LimitReader(bodyReader, 512<<10)); err == nil {
+					askedClassifier = AskedForClaudeClassifier(snippet)
+				}
+				_ = bodyReader.Close()
+			}
+		}
 	}
 	if t.grokVersion != "" && r.URL.Host == "cli-chat-proxy.grok.com" && strings.HasPrefix(r.URL.Path, "/v1/") {
 		// Apply the durable policy after the pinned SDK's obsolete headers, without mutating its request.
@@ -470,11 +542,40 @@ func (t *engineTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		response.Body.Close()
 		return nil, ErrUpstream
 	}
+	if t.provider == "claude" && response.StatusCode >= 400 && response.Body != nil {
+		// Peek up to 16KB of Claude error body so downstream exhaustion/billing detection has the
+		// exact upstream payload while preserving the stream for the SDK.
+		rawErr, readErr := io.ReadAll(io.LimitReader(response.Body, 16<<10))
+		if readErr == nil && len(rawErr) > 0 {
+			orig := response.Body
+			response.Body = struct {
+				io.Reader
+				io.Closer
+			}{
+				Reader: io.MultiReader(bytes.NewReader(rawErr), orig),
+				Closer: orig,
+			}
+			t.mu.Lock()
+			t.lastErrorBody = rawErr
+			t.mu.Unlock()
+		}
+	}
+	if t.provider == "claude" && response.StatusCode >= 200 && response.StatusCode < 300 && strings.HasPrefix(strings.ToLower(response.Header.Get("Content-Type")), "text/event-stream") {
+		gated, gateErr := GateFirstByte(response)
+		if gateErr != nil {
+			return nil, gateErr
+		}
+		response = gated
+	}
 	t.mu.Lock()
 	t.responseEpoch++
 	epoch := t.responseEpoch
 	t.lastStatus, t.rateModel = response.StatusCode, ""
 	t.failureKind, t.lastRequestID = "", ""
+	t.lastHeaders = response.Header.Clone()
+	if response.StatusCode < 400 {
+		t.lastErrorBody = nil
+	}
 	for _, header := range []string{"X-Request-ID", "Request-ID"} {
 		if id := response.Header.Get(header); diagnosticRequestID.MatchString(id) {
 			t.lastRequestID = id
@@ -509,6 +610,14 @@ func (t *engineTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	if t.validateGeminiStream && response.StatusCode >= 200 && response.StatusCode < 300 && strings.HasPrefix(response.Header.Get("Content-Type"), "text/event-stream") {
 		response.Body = guardGeminiStream(response.Body)
+	}
+	if askedClassifier && response.StatusCode >= 200 && response.StatusCode < 300 && response.Body != nil {
+		reqCtx := r.Context()
+		response.Body = WrapClassifierSniffer(response.Body, func(answered bool) {
+			if !answered {
+				logging.From(reqCtx).Warn("claude auto-mode classifier safeguard_results missing from upstream response")
+			}
+		})
 	}
 	return response, nil
 }
@@ -605,16 +714,5 @@ func (t *engineTransport) roundTripConnect(r *http.Request) (*http.Response, err
 }
 
 func applyClaudeProfile(r *http.Request, profile accounts.ClientProfile) *http.Request {
-	values := [][2]string{{"X-Stainless-Os", profile.OS}, {"X-Stainless-Arch", profile.Arch}, {"X-Stainless-Runtime-Version", profile.RuntimeVersion}, {"X-Stainless-Package-Version", profile.PackageVersion}}
-	cloned := false
-	for _, value := range values {
-		if value[1] == "" {
-			continue
-		}
-		if !cloned {
-			r, cloned = r.Clone(r.Context()), true
-		}
-		r.Header.Set(value[0], value[1])
-	}
-	return r
+	return applyClaudeWireHeaders(r, profile)
 }

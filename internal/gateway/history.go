@@ -114,6 +114,8 @@ type observation struct {
 	suppressModel      bool
 	quotaRevision      int64
 	quota              *upstream.Usage
+	claudeSealUntil    int64
+	claudeSealReason   string
 	modelState         *modelRuntime
 	modelLimited       bool
 	modelTransient     bool
@@ -200,7 +202,7 @@ func (e *observation) finish(outcome, code, penalty, retry string) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		s := e.service
-		if e.quota != nil && (outcome == "success" || outcome == "incomplete") {
+		if e.quota != nil && (outcome == "success" || outcome == "incomplete" || e.record.Provider == "claude") {
 			if err := s.observeUsage(ctx, e.record.AccountID, e.quotaRevision, *e.quota); err != nil {
 				quotaFailed = true
 			}
@@ -208,7 +210,7 @@ func (e *observation) finish(outcome, code, penalty, retry string) {
 		s.mu.Lock()
 		// A request deadline or unknown route failure is not evidence that every
 		// model on this account is unavailable. Explicit responses have model scope.
-		e.modelTransient = s.policy.TransientThreshold > 0 && penalty == "upstream_error" && (code == "stream_interrupted" || e.record.UpstreamStatus != nil && *e.record.UpstreamStatus >= 500)
+		e.modelTransient = s.policy.TransientThreshold > 0 && (penalty == "upstream_error" || penalty == "claude_server_error") && (code == "stream_interrupted" || e.record.UpstreamStatus != nil && *e.record.UpstreamStatus >= 500)
 		if e.memberLeased {
 			if s.memberActive[e.record.UserID] <= 1 {
 				delete(s.memberActive, e.record.UserID)
@@ -220,25 +222,65 @@ func (e *observation) finish(outcome, code, penalty, retry string) {
 			if state := s.health[e.record.AccountID]; state != nil {
 				changed := false
 				if state.revision == e.revision {
-					if penalty == "rate_limited" {
+					switch penalty {
+					case "quota_exhausted":
+						state.Failures = min(16, state.Failures+1)
+						state.lastFailureAt = s.now().UnixMilli()
+						s.sequence++
+						state.lastFailureSequence = s.sequence
+						state.Reason = "quota_exhausted"
+						if e.claudeSealReason != "" {
+							state.Reason = "quota_exhausted:" + e.claudeSealReason
+						}
+						changed = true
+						sealUntil := e.claudeSealUntil
+						if sealUntil <= s.now().Unix() {
+							sealUntil = s.now().Unix() + 5*3600
+						}
+						state.CooldownUntil = max(state.CooldownUntil, sealUntil)
+					case "claude_forbidden":
+						// ClaudeGate cooldown gradient: 403 cools for 10 minutes (triggers failover).
+						state.Failures = min(16, state.Failures+1)
+						state.lastFailureAt = s.now().UnixMilli()
+						s.sequence++
+						state.lastFailureSequence = s.sequence
+						state.Reason = "upstream_forbidden"
+						changed = true
+						state.CooldownUntil = max(state.CooldownUntil, s.now().Unix()+600)
+					case "claude_server_error":
+						// ClaudeGate cooldown gradient: 5xx / 529 cools for 30 seconds.
+						state.Failures = min(16, state.Failures+1)
+						state.lastFailureAt = s.now().UnixMilli()
+						s.sequence++
+						state.lastFailureSequence = s.sequence
+						state.Reason = "upstream_unavailable"
+						changed = true
+						state.CooldownUntil = max(state.CooldownUntil, s.now().Unix()+30)
+					case "rate_limited":
 						state.Failures = min(16, state.Failures+1)
 						state.lastFailureAt = s.now().UnixMilli()
 						s.sequence++
 						state.lastFailureSequence = s.sequence
 						state.Reason = penalty
 						changed = true
-						delay := retryDelay(retry, s.now(), s.policy.RateLimitCooldown)
+						fallback := s.policy.RateLimitCooldown
+						if e.record.Provider == "claude" && fallback < 60*time.Second {
+							fallback = 60 * time.Second
+						}
+						delay := retryDelay(retry, s.now(), fallback)
 						if delay > 0 {
 							state.CooldownUntil = max(state.CooldownUntil, s.now().Unix()+delay)
 						}
+					default:
 						// Sequence order, rather than wall-clock milliseconds, protects against late successes in the same tick.
-					} else if (outcome == "success" || outcome == "incomplete") && state.lastFailureSequence < e.sequence && state.CooldownUntil <= s.now().Unix() {
-						changed = state.Failures != 0 || state.CooldownUntil != 0
-						state.Failures = 0
-						state.CooldownUntil = 0
-						state.Reason = ""
-						state.lastFailureAt = 0
-						state.lastFailureSequence = 0
+						if (outcome == "success" || outcome == "incomplete") && state.lastFailureSequence < e.sequence && state.CooldownUntil <= s.now().Unix() {
+							changed = state.Failures != 0 || state.CooldownUntil != 0
+							state.Failures = 0
+							state.CooldownUntil = 0
+							state.Reason = ""
+							state.lastFailureAt = 0
+							state.lastFailureSequence = 0
+						}
 					}
 					if changed {
 						if err := s.persistRuntime(ctx, state); err != nil {

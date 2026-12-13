@@ -6,8 +6,11 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/murongg/SubLane/internal/accounts"
 	"github.com/murongg/SubLane/internal/allocations"
 	"github.com/murongg/SubLane/internal/storage/db"
+	"github.com/murongg/SubLane/internal/upstream"
+	"github.com/murongg/SubLane/internal/vault"
 )
 
 const maintenanceBatchSize = 500
@@ -63,4 +66,156 @@ func pruneHistory(ctx context.Context, connection *sql.DB, now time.Time) error 
 		}
 	}
 	return nil
+}
+
+// MaintainClaudeAntiBan runs background Claude OAuth token pre-refresh (10m lead + 7-day keepalive,
+// every 60s) and Cloudflare /cdn-cgi/trace dual-probe egress verification (every 5m) across all
+// tenants. When egress fails region or proxy verification, OAuth refreshes are completely cut off.
+func MaintainClaudeAntiBan(ctx context.Context, connection *sql.DB, cipher *vault.Vault, provider *upstream.Client) {
+	if connection == nil || cipher == nil || provider == nil {
+		return
+	}
+	egressGuard := provider.EgressGuard()
+
+	tenantIDs := func() []int64 {
+		rows, err := connection.QueryContext(ctx, "SELECT id FROM tenants WHERE status = 'active'")
+		if err != nil {
+			return []int64{1}
+		}
+		defer rows.Close()
+		var ids []int64
+		for rows.Next() {
+			var id int64
+			if rows.Scan(&id) == nil {
+				ids = append(ids, id)
+			}
+		}
+		if len(ids) == 0 {
+			return []int64{1}
+		}
+		return ids
+	}
+
+	probeEgressAll := func() {
+		if egressGuard == nil {
+			return
+		}
+		for _, tid := range tenantIDs() {
+			if ctx.Err() != nil {
+				return
+			}
+			acctSvc := accounts.NewForTenant(connection, cipher, tid)
+			cfg, err := acctSvc.ClaudeAntiBan(ctx)
+			if err != nil || cfg.EgressGuardMode == "off" {
+				continue
+			}
+			list, err := acctSvc.List(ctx)
+			if err != nil {
+				continue
+			}
+			probed := map[string]bool{}
+			for _, acc := range list {
+				if ctx.Err() != nil {
+					return
+				}
+				if acc.Provider != "claude" {
+					continue
+				}
+				proxyURL := ""
+				if acc.ProxyID != "" {
+					if resolved, pErr := acctSvc.ProxyURL(ctx, acc.ProxyID); pErr == nil {
+						proxyURL = resolved
+					}
+				}
+				key := upstream.EgressProxyKey(proxyURL)
+				if probed[key] {
+					continue
+				}
+				probed[key] = true
+				var profile accounts.ClientProfile
+				if fp, fpErr := acctSvc.Fingerprint(ctx, acc.ID); fpErr == nil {
+					profile = fp.Profile
+				}
+				allowed, blocked := accounts.EffectiveClaudeRegions(cfg, profile)
+				rep := egressGuard.Probe(ctx, key, proxyURL, allowed, blocked)
+				if rep.Verdict == "fatal" {
+					slog.Warn("Claude egress guard fatal", "tenant_id", tid, "proxy_key", key, "reason", rep.Reason, "loc", rep.Observed.Loc, "ip", rep.Observed.IP)
+				}
+			}
+		}
+	}
+
+	refreshTokensAll := func() {
+		for _, tid := range tenantIDs() {
+			if ctx.Err() != nil {
+				return
+			}
+			acctSvc := accounts.NewForTenant(connection, cipher, tid)
+			cfg, err := acctSvc.ClaudeAntiBan(ctx)
+			if err != nil || !cfg.TokenAutoRefresh {
+				continue
+			}
+			list, err := acctSvc.List(ctx)
+			if err != nil {
+				continue
+			}
+			nowSec := time.Now().Unix()
+			for _, acc := range list {
+				if ctx.Err() != nil {
+					return
+				}
+				if acc.Provider != "claude" || acc.Status == "reauth_required" {
+					continue
+				}
+				if !accounts.ClaudeTokenNeedsRefresh(acc.ExpiresAt, acc.UpdatedAt, nowSec, cfg.TokenRefreshLeadSec, cfg.TokenKeepaliveSec) {
+					continue
+				}
+				proxyURL := ""
+				if acc.ProxyID != "" {
+					if resolved, pErr := acctSvc.ProxyURL(ctx, acc.ProxyID); pErr == nil {
+						proxyURL = resolved
+					}
+				}
+				var profile accounts.ClientProfile
+				if fp, fpErr := acctSvc.Fingerprint(ctx, acc.ID); fpErr == nil {
+					profile = fp.Profile
+				}
+				if egressGuard != nil {
+					if err := egressGuard.Check(upstream.EgressProxyKey(proxyURL), cfg, profile); err != nil {
+						slog.Warn("Claude OAuth keepalive cut off by egress guard", "tenant_id", tid, "account_id", acc.ID, "error", err)
+						continue
+					}
+				}
+				if _, err := acctSvc.RefreshKeepalive(ctx, acc.ID, provider.Refresh); err != nil && ctx.Err() == nil {
+					slog.Warn("Claude OAuth keepalive refresh failed", "tenant_id", tid, "account_id", acc.ID, "error", err)
+				}
+			}
+		}
+	}
+
+	// Run initial egress check and token keepalive pass shortly after startup.
+	bootTimer := time.NewTimer(3 * time.Second)
+	defer bootTimer.Stop()
+	select {
+	case <-ctx.Done():
+		return
+	case <-bootTimer.C:
+		probeEgressAll()
+		refreshTokensAll()
+	}
+
+	tokenTicker := time.NewTicker(60 * time.Second)
+	egressTicker := time.NewTicker(5 * time.Minute)
+	defer tokenTicker.Stop()
+	defer egressTicker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-egressTicker.C:
+			probeEgressAll()
+		case <-tokenTicker.C:
+			refreshTokensAll()
+		}
+	}
 }

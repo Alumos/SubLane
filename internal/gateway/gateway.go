@@ -124,6 +124,122 @@ func (s *Service) MaxRequestBody() int64 {
 	return s.provider.MaxRequestBody()
 }
 
+// checkClaudeAccountEgress enforces the workspace egress guard & custom allowed-region allowlist
+// for a Claude account before dispatching any upstream traffic.
+func (s *Service) checkClaudeAccountEgress(ctx context.Context, accountID, proxyID string) error {
+	if s.provider == nil || s.provider.EgressGuard() == nil {
+		return nil
+	}
+	antiBan, err := s.accounts.ClaudeAntiBan(ctx)
+	if err != nil || antiBan.EgressGuardMode == "off" {
+		return nil
+	}
+	proxyURL := ""
+	if proxyID != "" {
+		if resolved, err := s.accounts.ProxyURL(ctx, proxyID); err == nil {
+			proxyURL = resolved
+		}
+	}
+	var profile accounts.ClientProfile
+	if fp, err := s.accounts.Fingerprint(ctx, accountID); err == nil {
+		profile = fp.Profile
+	}
+	return s.provider.EgressGuard().Check(upstream.EgressProxyKey(proxyURL), antiBan, profile)
+}
+
+// CountTokens forwards POST /v1/messages/count_tokens to a healthy Claude account in the caller's
+// pool without creating conversation affinity or charging generation tokens.
+func (s *Service) CountTokens(ctx context.Context, userID, groupID int64, raw []byte, headers http.Header) (*http.Response, error) {
+	if err := upstream.ValidateCountTokens(raw, s.MaxRequestBody()); err != nil {
+		return nil, err
+	}
+	var input map[string]json.RawMessage
+	if json.Unmarshal(raw, &input) != nil || input == nil {
+		return nil, upstream.ErrInput
+	}
+	var model string
+	if json.Unmarshal(input["model"], &model) != nil || !safeModel.MatchString(model) {
+		return nil, upstream.ErrInput
+	}
+	antiBan, _ := s.accounts.ClaudeAntiBan(ctx)
+	if cleaned, findings, err := upstream.ScanClaudeStego(raw, antiBan.StegoMode); err != nil {
+		return nil, err
+	} else if len(findings) > 0 {
+		logging.From(ctx).Warn("claude stego marker handled on count_tokens", "mode", antiBan.StegoMode, "findings", len(findings))
+		raw = cleaned
+		_ = json.Unmarshal(raw, &input)
+	}
+	providerFilter, targetModel := groups.SplitModel(model)
+	if targetModel == "" || len(targetModel) > 128 {
+		return nil, upstream.ErrInput
+	}
+	if providerFilter != "" && providerFilter != "claude" {
+		return nil, upstream.ErrInput
+	}
+	if err := s.AuthorizeModel(ctx, userID, groupID, model); err != nil {
+		return nil, err
+	}
+	if targetModel != model {
+		input["model"], _ = json.Marshal(targetModel)
+		encoded, err := json.Marshal(input)
+		if err != nil {
+			return nil, upstream.ErrInput
+		}
+		raw = encoded
+	}
+	allowed, err := poolAccounts(ctx, s.queries, userID, groupID)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.queries.ListAccounts(ctx, s.tenantID)
+	if err != nil {
+		return nil, err
+	}
+	var candidate string
+	var egressErr error
+	for _, row := range rows {
+		if !allowed[row.ID] || row.Provider != "claude" || !row.Enabled || row.Status == "reauth_required" {
+			continue
+		}
+		proxyID := ""
+		if row.ProxyID != nil {
+			proxyID = *row.ProxyID
+		}
+		if err := s.checkClaudeAccountEgress(ctx, row.ID, proxyID); err != nil {
+			egressErr = err
+			continue
+		}
+		candidate = row.ID
+		break
+	}
+	if candidate == "" {
+		if egressErr != nil {
+			return nil, egressErr
+		}
+		return nil, ErrNoAccount
+	}
+	credential, err := s.accounts.Prepare(ctx, candidate, s.provider.Refresh)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := s.provider.CountTokens(ctx, credential, raw, headers)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode == http.StatusUnauthorized {
+		resp.Body.Close()
+		credential, err = s.accounts.RefreshAfterRejection(ctx, candidate, credential.AccessToken, s.provider.Refresh)
+		if err != nil {
+			return nil, err
+		}
+		resp, err = s.provider.CountTokens(ctx, credential, raw, headers)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return resp, nil
+}
+
 func (s *Service) Open(ctx context.Context, userID, groupID int64, raw []byte, headers http.Header, kind Kind) (exchange *Exchange, failure error) {
 	entry, err := s.begin(ctx, userID, groupID, kind)
 	if err != nil {
@@ -164,6 +280,46 @@ func (s *Service) Open(ctx context.Context, userID, groupID int64, raw []byte, h
 	// Inspect before later validation can publish client-supplied model metadata on a failure.
 	if err := s.checkContent(ctx, entry, raw); err != nil {
 		return nil, err
+	}
+	antiBan, _ := s.accounts.ClaudeAntiBan(ctx)
+	if kind == Messages || kind == Chat {
+		if cleaned, findings, err := upstream.ScanClaudeStego(raw, antiBan.StegoMode); err != nil {
+			logging.From(ctx).Warn("claude stego marker blocked", "detail", err.Error(), "findings", len(findings))
+			return nil, err
+		} else if len(findings) > 0 {
+			logging.From(ctx).Warn("claude stego marker handled", "mode", antiBan.StegoMode, "findings", len(findings))
+			raw = cleaned
+			if json.Unmarshal(raw, &input) != nil || input == nil {
+				return nil, upstream.ErrInput
+			}
+		}
+	}
+	if kind == Messages {
+		if antiBan.EffectiveKeyMode(entry.record.KeyID) == "claude_code" {
+			if ok, missing := upstream.CheckClaudeCodeHeaders(headers); !ok {
+				guardErr := upstream.GuardRejectedHeaderError(missing)
+				logging.From(ctx).Warn("claude header guard rejected request", "missing", guardErr.Detail)
+				return nil, guardErr
+			}
+			if antiBan.IdentityMode == "log" {
+				if ok, detail := upstream.InspectClaudeBodyIdentity(raw); !ok {
+					logging.From(ctx).Debug("claude body identity check mismatch", "detail", detail)
+				}
+			} else if err := upstream.CheckClaudeBodyIdentity(raw, antiBan.IdentityMode); err != nil {
+				var g *upstream.ClaudeGuardError
+				if errors.As(err, &g) {
+					logging.From(ctx).Warn("claude body identity rejected request", "detail", g.Detail)
+				}
+				return nil, err
+			}
+		}
+		if err := upstream.CheckClaudeContextLimit(antiBan, model, raw); err != nil {
+			var g *upstream.ClaudeGuardError
+			if errors.As(err, &g) {
+				logging.From(ctx).Warn("claude context window pre-flight blocked", "detail", g.Detail)
+			}
+			return nil, err
+		}
 	}
 	requestedModel := model
 	// Retry checks inspect client content before routing adds internal session IDs.
@@ -280,6 +436,28 @@ func (s *Service) Open(ctx context.Context, userID, groupID int64, raw []byte, h
 	}
 	// Use the local resource ID here; a provider credential's account ID may identify a user.
 	upstreamCtx = logging.WithLogger(upstreamCtx, logging.From(ctx).With("request_id", entry.record.RequestID, "tenant_id", s.tenantID, "account_id", id, "provider", entry.record.Provider))
+	if credential.Kind() == "claude" {
+		antiBan, _ := s.accounts.ClaudeAntiBan(ctx)
+		seenVer := upstream.ExtractClaudeClientVersion(headers.Get("User-Agent"))
+		pinnedVer, _ := s.accounts.PinClaudeCCVersion(ctx, id, seenVer)
+		if pinnedVer == "" {
+			pinnedVer = credential.Profile.CCVersion
+		}
+		deviceID, _, _ := s.accounts.ResolveClaudeDeviceID(ctx, credential)
+		keySeed := fmt.Sprintf("key:%d:user:%d", entry.record.KeyID, userID)
+		sid, _ := upstream.ResolveClaudeSessionID(nil, headers, raw, keySeed, id, antiBan.SessionIDTTLSec)
+		upstreamCtx = upstream.WithClaudeExecution(upstreamCtx, upstream.ClaudeExecutionOptions{
+			Config:        antiBan,
+			KeySeed:       keySeed,
+			KeyMode:       antiBan.EffectiveKeyMode(entry.record.KeyID),
+			PinnedVersion: pinnedVer,
+			DeviceID:      deviceID,
+			AccountUUID:   accounts.ClaudeAccountUUID(credential),
+			AccountID:     id,
+			SessionID:     sid,
+			IsSubagent:    headers.Get("X-Claude-Code-Parent-Agent-Id") != "",
+		})
+	}
 	executeOnce := func(c accounts.Credential) (*upstream.Stream, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -301,16 +479,23 @@ func (s *Service) Open(ctx context.Context, userID, groupID int64, raw []byte, h
 	execute := func(c accounts.Credential) (*upstream.Stream, error) {
 		return s.executeWithRetry(ctx, entry, id, model, original, c, executeOnce)
 	}
-	if entry.record.Provider == "codex" {
-		row, err := s.queries.GetAccountUsage(ctx, id)
-		if err != nil {
+	if entry.record.Provider == "codex" || entry.record.Provider == "claude" {
+		if row, err := s.queries.GetAccountUsage(ctx, id); err == nil {
+			entry.quotaRevision = row.Revision
+		} else if entry.record.Provider == "codex" {
 			return nil, err
 		}
-		entry.quotaRevision = row.Revision
 	}
 	entry.quotaReadStartedAt = s.now().UnixMilli()
 	entry.upstreamDispatched = true
 	result, err := execute(credential)
+	if errors.Is(err, upstream.ErrStreamHeadFailed) && entry.record.Provider == "claude" {
+		// First-byte gate triggered before any byte left upstream: retry once cleanly.
+		result, err = execute(credential)
+		if errors.Is(err, upstream.ErrStreamHeadFailed) {
+			return nil, &upstream.UpstreamError{Status: http.StatusBadGateway}
+		}
+	}
 	if err != nil {
 		return nil, err
 	}

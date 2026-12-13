@@ -55,7 +55,10 @@ func claudeCodeHello() *utls.ClientHelloSpec {
 	}
 }
 
-var fingerprintDialer = &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+var (
+	fingerprintDialer  = &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+	claudeSessionCache = utls.NewLRUClientSessionCache(64)
+)
 
 // dialFingerprinted opens addr directly or through the account's proxy, then performs the TLS
 // handshake itself. http.Transport cannot apply a custom handshake inside its own proxy tunnel, so
@@ -69,7 +72,11 @@ func dialFingerprinted(ctx context.Context, exit *url.URL, addr string) (net.Con
 	if err != nil {
 		return nil, err
 	}
-	client := utls.UClient(conn, &utls.Config{ServerName: host, NextProtos: []string{"http/1.1"}}, utls.HelloCustom)
+	client := utls.UClient(conn, &utls.Config{
+		ServerName:         host,
+		NextProtos:         []string{"http/1.1"},
+		ClientSessionCache: claudeSessionCache,
+	}, utls.HelloCustom)
 	if err := client.ApplyPreset(claudeCodeHello()); err != nil {
 		conn.Close()
 		return nil, err
@@ -78,7 +85,7 @@ func dialFingerprinted(ctx context.Context, exit *url.URL, addr string) (net.Con
 		conn.Close()
 		return nil, err
 	}
-	return client, nil
+	return newOrderedRequestConn(client, claudeCodeHeaderOrder), nil
 }
 
 func tunnel(ctx context.Context, exit *url.URL, addr string) (net.Conn, error) {
@@ -86,7 +93,7 @@ func tunnel(ctx context.Context, exit *url.URL, addr string) (net.Conn, error) {
 		return fingerprintDialer.DialContext(ctx, "tcp", addr)
 	}
 	switch exit.Scheme {
-	case "socks5":
+	case "socks5", "socks5h":
 		var auth *proxy.Auth
 		if exit.User != nil {
 			password, _ := exit.User.Password()

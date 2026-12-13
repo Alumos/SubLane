@@ -14,25 +14,115 @@ import (
 	sdkauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/auth"
 )
 
-func (c *Client) claudeUsage(ctx context.Context, credential accounts.Credential) (Usage, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.anthropic.com/api/oauth/usage", nil)
+const (
+	claudeUsageURLPrimary = "https://api.anthropic.com/api/oauth/usage?at_wall=1&skip_spend=1"
+	claudeUsageURLAlt     = "https://api.anthropic.com/api/oauth/usage?cedar_ember=1&skip_spend=1"
+)
+
+func (c *Client) fetchClaudeUsageRaw(ctx context.Context, endpoint string, credential accounts.Credential) ([]byte, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return Usage{}, ErrInput
+		return nil, ErrInput
 	}
 	request.Header.Set("Authorization", "Bearer "+credential.AccessToken)
+	request.Header.Set("Anthropic-Version", "2023-06-01")
 	request.Header.Set("Anthropic-Beta", "oauth-2025-04-20")
 	request.Header.Set("User-Agent", claudeUserAgent(c.currentClaudeVersion()))
 	request.Header.Set("Accept", "application/json")
-	raw, err := c.subscriptionUsageResponse(request)
+	return c.subscriptionUsageResponse(request)
+}
+
+func (c *Client) claudeUsage(ctx context.Context, credential accounts.Credential) (Usage, error) {
+	raw, err := c.fetchClaudeUsageRaw(ctx, claudeUsageURLPrimary, credential)
 	if err != nil {
 		return Usage{}, err
 	}
+	usage, hasValue, err := parseClaudeUsagePayload(raw)
+	if err != nil {
+		return Usage{}, err
+	}
+	if !hasValue {
+		if altRaw, altErr := c.fetchClaudeUsageRaw(ctx, claudeUsageURLAlt, credential); altErr == nil {
+			if altUsage, altHasValue, parseErr := parseClaudeUsagePayload(altRaw); parseErr == nil && altHasValue {
+				return altUsage, nil
+			}
+		}
+	}
+	return usage, nil
+}
+
+func parseClaudeUsagePayload(raw []byte) (Usage, bool, error) {
 	var payload map[string]json.RawMessage
 	if json.Unmarshal(raw, &payload) != nil || payload == nil || len(payload) > 128 {
-		return Usage{}, ErrResponse
+		return Usage{}, false, ErrResponse
 	}
 	result := Usage{Limits: []UsageLimit{}, UpdatedAt: time.Now().Unix()}
 	main := UsageLimit{Windows: []UsageWindow{}}
+	hasValue := false
+
+	// Support Anthropic's newer limits[] array shape alongside the classic five_hour / seven_day map.
+	if rawLimits, ok := payload["limits"]; ok && len(rawLimits) > 0 && string(rawLimits) != "null" {
+		var items []struct {
+			Kind        string          `json:"kind"`
+			Utilization *float64        `json:"utilization"`
+			Percent     *float64        `json:"percent"`
+			UsedPercent *float64        `json:"used_percent"`
+			PercentUsed *float64        `json:"percentUsed"`
+			Status      string          `json:"status"`
+			ResetsAt    json.RawMessage `json:"resets_at"`
+		}
+		if json.Unmarshal(rawLimits, &items) == nil && len(items) > 0 {
+			for _, item := range items {
+				pct := item.Utilization
+				if pct == nil {
+					pct = item.Percent
+				}
+				if pct == nil {
+					pct = item.UsedPercent
+				}
+				if pct == nil {
+					pct = item.PercentUsed
+				}
+				if pct == nil && strings.EqualFold(item.Status, "rejected") {
+					full := 100.0
+					pct = &full
+				}
+				if pct != nil {
+					if *pct < 0 {
+						return Usage{}, false, ErrResponse
+					}
+					v := *pct
+					if strings.EqualFold(item.Status, "rejected") && v < 100 {
+						v = 100
+					}
+					pct = &v
+					hasValue = true
+				}
+				reset, err := subscriptionResetAt(item.ResetsAt)
+				if err != nil {
+					return Usage{}, false, err
+				}
+				kindName := strings.ToLower(strings.TrimSpace(item.Kind))
+				switch {
+				case kindName == "session" || kindName == "five_hour":
+					seconds := int64(5 * 3600)
+					main.Windows = append(main.Windows, UsageWindow{Kind: "primary", UsedPercent: pct, WindowSeconds: &seconds, ResetAt: reset})
+				case kindName == "weekly_all" || kindName == "seven_day":
+					seconds := int64(7 * 24 * 3600)
+					main.Windows = append(main.Windows, UsageWindow{Kind: "secondary", UsedPercent: pct, WindowSeconds: &seconds, ResetAt: reset})
+				case strings.HasPrefix(kindName, "weekly_") || strings.HasPrefix(kindName, "seven_day_"):
+					seconds := int64(7 * 24 * 3600)
+					name := strings.TrimPrefix(strings.TrimPrefix(kindName, "weekly_"), "seven_day_")
+					result.Limits = append(result.Limits, UsageLimit{Name: name, Windows: []UsageWindow{{Kind: "secondary", UsedPercent: pct, WindowSeconds: &seconds, ResetAt: reset}}})
+				}
+			}
+			if len(main.Windows) > 0 {
+				result.Limits = append([]UsageLimit{main}, result.Limits...)
+				return result, hasValue, nil
+			}
+		}
+	}
+
 	keys := []string{}
 	for key := range payload {
 		if key == "five_hour" || key == "seven_day" || strings.HasPrefix(key, "seven_day_") {
@@ -40,32 +130,43 @@ func (c *Client) claudeUsage(ctx context.Context, credential accounts.Credential
 		}
 	}
 	if len(keys) == 0 {
-		return Usage{}, ErrResponse
+		return Usage{}, false, ErrResponse
 	}
 	sort.Strings(keys)
 	for _, key := range keys {
 		var details *struct {
 			Utilization *float64        `json:"utilization"`
+			Status      string          `json:"status"`
 			ResetsAt    json.RawMessage `json:"resets_at"`
 		}
 		if len(key) > 128 || json.Unmarshal(payload[key], &details) != nil {
-			return Usage{}, ErrResponse
+			return Usage{}, false, ErrResponse
 		}
 		if details == nil {
 			continue
 		}
-		if details.Utilization != nil && *details.Utilization < 0 {
-			return Usage{}, ErrResponse
+		pct := details.Utilization
+		if pct != nil && *pct < 0 {
+			return Usage{}, false, ErrResponse
+		}
+		if strings.EqualFold(details.Status, "rejected") {
+			full := 100.0
+			if pct == nil || *pct < 100 {
+				pct = &full
+			}
+		}
+		if pct != nil {
+			hasValue = true
 		}
 		reset, err := subscriptionResetAt(details.ResetsAt)
 		if err != nil {
-			return Usage{}, err
+			return Usage{}, false, err
 		}
 		seconds, kind := int64(7*24*3600), "secondary"
 		if key == "five_hour" {
 			seconds, kind = 5*3600, "primary"
 		}
-		window := UsageWindow{Kind: kind, UsedPercent: details.Utilization, WindowSeconds: &seconds, ResetAt: reset}
+		window := UsageWindow{Kind: kind, UsedPercent: pct, WindowSeconds: &seconds, ResetAt: reset}
 		if key == "five_hour" || key == "seven_day" {
 			main.Windows = append(main.Windows, window)
 		} else {
@@ -75,7 +176,7 @@ func (c *Client) claudeUsage(ctx context.Context, credential accounts.Credential
 	if len(main.Windows) > 0 {
 		result.Limits = append([]UsageLimit{main}, result.Limits...)
 	}
-	return result, nil
+	return result, hasValue, nil
 }
 
 func (c *Client) antigravityUsage(ctx context.Context, credential accounts.Credential) (Usage, error) {

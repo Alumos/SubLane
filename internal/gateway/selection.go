@@ -256,6 +256,11 @@ func (s *Service) selectAllocationAccount(ctx context.Context, userID, groupID i
 				if model != "" && !policy.AllowsResource(bound.Provider, model) {
 					return ErrModelNotAllowed
 				}
+				if bound.Provider == "claude" {
+					if err := s.checkClaudeAccountEgress(ctx, bound.ID, bound.ProxyID); err != nil {
+						return err
+					}
+				}
 				if err := s.accountAdmission(*bound); err != nil {
 					return err
 				}
@@ -335,6 +340,7 @@ func (s *Service) selectAllocationAccount(ctx context.Context, userID, groupID i
 	var cooling, quotaWait int64
 	var coolingModel string
 	var allocationErr error
+	var egressErr error
 	for _, account := range available {
 		if !s.accounts.ProviderEnabled(account.Provider) || !policy.AllowsProvider(account.Provider) || !allowed[account.ID] || !account.Enabled || account.Status == "reauth_required" || (provider != "" && account.Provider != provider) || (kind.codexOnly() && account.Provider != "codex") || (failoverProvider != "" && account.Provider != failoverProvider) {
 			if !s.accounts.ProviderEnabled(account.Provider) || !account.Enabled || account.Status == "reauth_required" {
@@ -361,6 +367,13 @@ func (s *Service) selectAllocationAccount(ctx context.Context, userID, groupID i
 			}
 			if !supported {
 				route.Exclusions.Model = min(maxRouteCount, route.Exclusions.Model+1)
+				continue
+			}
+		}
+		if account.Provider == "claude" {
+			if err := s.checkClaudeAccountEgress(ctx, account.ID, account.ProxyID); err != nil {
+				route.Exclusions.Unavailable = min(maxRouteCount, route.Exclusions.Unavailable+1)
+				egressErr = err
 				continue
 			}
 		}
@@ -436,6 +449,9 @@ func (s *Service) selectAllocationAccount(ctx context.Context, userID, groupID i
 		// A conversation that found nowhere to move reports why its own account failed.
 		if failoverFrom != nil {
 			return existingAccount, digest, failoverFrom
+		}
+		if egressErr != nil && !busy && cooling == 0 && quotaWait == 0 && allocationErr == nil {
+			return "", digest, egressErr
 		}
 		if allocationErr != nil {
 			return "", digest, allocationErr

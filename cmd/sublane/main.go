@@ -193,7 +193,12 @@ func run() error {
 		defer close(maintenanceDone)
 		gateway.MaintainHistory(maintenanceCtx, db)
 	}()
-	defer func() { stopMaintenance(); <-maintenanceDone }()
+	claudeMaintDone := make(chan struct{})
+	go func() {
+		defer close(claudeMaintDone)
+		gateway.MaintainClaudeAntiBan(maintenanceCtx, db, cipher, provider)
+	}()
+	defer func() { stopMaintenance(); <-maintenanceDone; <-claudeMaintDone }()
 	if cfg.Backup.Directory != "" {
 		backupDone := make(chan struct{})
 		backupCtx, stopBackup := context.WithCancel(ctx)

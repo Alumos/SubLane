@@ -7,6 +7,7 @@ import {
   fetchAccountFingerprint,
   resetAccountFingerprint,
   saveAccountFingerprint,
+  shareAccountDevice,
   type Account,
   type AccountFingerprint as Fingerprint,
   type FingerprintIdentity,
@@ -29,6 +30,8 @@ const empty: FingerprintInput = {
   arch: '',
   runtime_version: '',
   package_version: '',
+  cc_version: '',
+  allowed_regions: '',
 }
 // The Stainless values the Anthropic SDK reports on the platforms Claude Code runs on.
 const claudeOS = ['MacOS', 'Windows', 'Linux', 'FreeBSD']
@@ -51,9 +54,24 @@ const selectClass =
   'h-9 w-full rounded-md border border-input bg-background px-3 text-sm focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-50'
 
 function profileInput(fingerprint: Fingerprint): FingerprintInput {
-  const { platform, os, arch, runtime_version, package_version } =
-    fingerprint.profile
-  return { platform, os, arch, runtime_version, package_version }
+  const {
+    platform,
+    os,
+    arch,
+    runtime_version,
+    package_version,
+    cc_version,
+    allowed_regions,
+  } = fingerprint.profile
+  return {
+    platform,
+    os,
+    arch,
+    runtime_version,
+    package_version,
+    cc_version,
+    allowed_regions,
+  }
 }
 
 export function AccountFingerprint({
@@ -91,18 +109,38 @@ export function AccountFingerprint({
       return query.refetch()
     },
   })
-  const busy = save.isPending || reset.isPending
-  const failure = save.error ?? reset.error
+  const share = useMutation({
+    mutationFn: () => shareAccountDevice(account.id),
+  })
+  const busy = save.isPending || reset.isPending || share.isPending
+  const failure = save.error ?? reset.error ?? share.error
   const set = (key: keyof FingerprintInput) => (value: string) =>
     setValues({ ...values, [key]: value })
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (!query.data || busy) return
     reset.reset()
-    const profile = Object.fromEntries(
+    const rawProfile = Object.fromEntries(
       Object.entries(values).map(([key, value]) => [key, value.trim()]),
     ) as FingerprintInput
-    save.mutate({ id: account.id, profile, identity })
+    const profile: Partial<FingerprintInput> = {
+      platform: rawProfile.platform,
+      os: rawProfile.os,
+      arch: rawProfile.arch,
+      runtime_version: rawProfile.runtime_version,
+      package_version: rawProfile.package_version,
+    }
+    if (query.data.provider === 'claude') {
+      if (rawProfile.cc_version) profile.cc_version = rawProfile.cc_version
+      if (rawProfile.allowed_regions) {
+        profile.allowed_regions = rawProfile.allowed_regions
+      }
+    }
+    save.mutate({
+      id: account.id,
+      profile: profile as FingerprintInput,
+      identity,
+    })
   }
   const source = query.data?.profile.source ?? ''
   return (
@@ -281,6 +319,45 @@ export function AccountFingerprint({
                     </div>
                   ))}
                 </div>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div className="space-y-2">
+                    <label
+                      htmlFor="fingerprint-cc-version"
+                      className="text-sm font-medium"
+                    >
+                      {t('fingerprintCCVersion')}
+                    </label>
+                    <Input
+                      id="fingerprint-cc-version"
+                      value={values.cc_version}
+                      onChange={(event) => set('cc_version')(event.target.value)}
+                      placeholder={`${t('fingerprintAutomatic')} · 2.1.293`}
+                      maxLength={32}
+                      disabled={busy}
+                    />
+                  </div>
+                  <div className="space-y-2">
+                    <label
+                      htmlFor="fingerprint-allowed-regions"
+                      className="text-sm font-medium"
+                    >
+                      {t('fingerprintAllowedRegions')}
+                    </label>
+                    <Input
+                      id="fingerprint-allowed-regions"
+                      value={values.allowed_regions}
+                      onChange={(event) =>
+                        set('allowed_regions')(event.target.value)
+                      }
+                      placeholder="US,JP"
+                      maxLength={128}
+                      disabled={busy}
+                    />
+                  </div>
+                </div>
+                <p className="text-xs leading-5 text-muted-foreground">
+                  {t('fingerprintAllowedRegionsHint')}
+                </p>
                 <p className="text-xs leading-5 text-muted-foreground">
                   {t('fingerprintClaudeHint')}
                 </p>
@@ -309,14 +386,32 @@ export function AccountFingerprint({
               query.data.identity.mode !== 'off') && (
               <div className="space-y-2">
                 {query.data.device_id && (
-                  <p className="text-sm">
-                    {t(
-                      query.data.provider === 'codex'
-                        ? 'fingerprintInstallation'
-                        : 'fingerprintDevice',
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-sm">
+                      {t(
+                        query.data.provider === 'codex'
+                          ? 'fingerprintInstallation'
+                          : 'fingerprintDevice',
+                      )}
+                      :{' '}
+                      <code className="font-mono">
+                        {query.data.device_id}…
+                      </code>
+                    </p>
+                    {query.data.provider === 'claude' && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={busy}
+                        onClick={() => share.mutate()}
+                      >
+                        {share.isSuccess
+                          ? t('claudeDeviceSharedDone')
+                          : t('claudeShareThisDevice')}
+                      </Button>
                     )}
-                    : <code className="font-mono">{query.data.device_id}…</code>
-                  </p>
+                  </div>
                 )}
                 <label className="flex items-start gap-3 text-sm">
                   <input

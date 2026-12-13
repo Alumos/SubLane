@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/netip"
@@ -64,6 +65,7 @@ type Options struct {
 	TimeZone           *timezone.Service
 	Turnstile          *turnstile.Service
 	Updates            *updates.Service
+	Egress             *upstream.EgressGuard
 	ProxyCheck         func(context.Context, string) (upstream.ProxyCheck, error)
 }
 
@@ -152,6 +154,19 @@ func New(o Options) http.Handler {
 
 	router.Route("/api", func(api chi.Router) {
 		routeErrors(api)
+		// Match api.anthropic.com's unauthenticated startup connection warmup probe byte-for-byte.
+		hello := func(w http.ResponseWriter, r *http.Request) {
+			const body = `{"message": "hello"}`
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Length", "20")
+			w.Header().Set("X-Robots-Tag", "none")
+			w.WriteHeader(http.StatusOK)
+			if r.Method != http.MethodHead {
+				_, _ = io.WriteString(w, body)
+			}
+		}
+		api.Get("/hello", hello)
+		api.Head("/hello", hello)
 		api.Route("/auth", login.register)
 		api.Route("/tenants", func(workspaces chi.Router) {
 			routeErrors(workspaces)
@@ -249,6 +264,7 @@ func New(o Options) http.Handler {
 			settings.Use(requirePlatformAdmin(tenantID))
 			(&versionHTTP{service: o.ClaudeVersions, provider: versions.Claude}).register(settings)
 		})
+		management.Route("/settings/claude-antiban", (&claudeAntiBanHTTP{accounts: o.Accounts, egress: o.Egress}).register)
 		management.Route("/settings/turnstile", func(settings chi.Router) {
 			settings.Use(requirePlatformAdmin(tenantID))
 			(&turnstileHTTP{service: o.Turnstile}).register(settings)

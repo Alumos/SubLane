@@ -34,6 +34,23 @@ type ClientProfile struct {
 	Arch           string `json:"arch,omitempty"`
 	RuntimeVersion string `json:"runtime_version,omitempty"`
 	PackageVersion string `json:"package_version,omitempty"`
+	// CCVersion is the monotonically pinned Claude Code client version for this account (never regresses).
+	CCVersion string `json:"cc_version,omitempty"`
+	// AllowedRegions optionally restricts this Claude account's proxy exit to specific ISO country
+	// codes as a normalized comma-separated list (e.g. "US,JP"), keeping ClientProfile comparable.
+	AllowedRegions string `json:"allowed_regions,omitempty"`
+}
+
+// AllowedRegionList returns the normalized ISO country codes configured on this profile.
+func (p ClientProfile) AllowedRegionList() []string {
+	if p.AllowedRegions == "" {
+		return nil
+	}
+	list, err := NormalizeClaudeRegions([]string{p.AllowedRegions})
+	if err != nil {
+		return nil
+	}
+	return list
 }
 
 // ClientIdentity holds opt-in identity hardening for one account, modelled on sub2api.
@@ -110,16 +127,22 @@ func ObservedProfile(provider string, headers http.Header) (ClientProfile, bool)
 func (p ClientProfile) valid(provider string) bool {
 	switch provider {
 	case "codex":
-		return p.OS == "" && p.Arch == "" && p.RuntimeVersion == "" && p.PackageVersion == "" && (p.Platform == "" || len(p.Platform) <= 160 && codexPlatform.MatchString(p.Platform))
+		return p.OS == "" && p.Arch == "" && p.RuntimeVersion == "" && p.PackageVersion == "" && p.CCVersion == "" && p.AllowedRegions == "" && (p.Platform == "" || len(p.Platform) <= 160 && codexPlatform.MatchString(p.Platform))
 	case "claude":
+		if p.AllowedRegions != "" {
+			if _, err := NormalizeClaudeRegions([]string{p.AllowedRegions}); err != nil {
+				return false
+			}
+		}
 		return p.Platform == "" && (p.OS == "" || claudeOS.MatchString(p.OS)) && (p.Arch == "" || claudeArch.MatchString(p.Arch)) &&
-			(p.RuntimeVersion == "" || claudeRuntime.MatchString(p.RuntimeVersion)) && (p.PackageVersion == "" || claudePackage.MatchString(p.PackageVersion))
+			(p.RuntimeVersion == "" || claudeRuntime.MatchString(p.RuntimeVersion)) && (p.PackageVersion == "" || claudePackage.MatchString(p.PackageVersion)) &&
+			(p.CCVersion == "" || claudePackage.MatchString(p.CCVersion))
 	}
 	return false
 }
 
 func (p ClientProfile) empty() bool {
-	return p.Platform == "" && p.OS == "" && p.Arch == "" && p.RuntimeVersion == "" && p.PackageVersion == ""
+	return p.Platform == "" && p.OS == "" && p.Arch == "" && p.RuntimeVersion == "" && p.PackageVersion == "" && p.CCVersion == "" && p.AllowedRegions == ""
 }
 
 func fingerprintProvider(provider string) bool { return provider == "codex" || provider == "claude" }
@@ -246,6 +269,22 @@ func (s *Service) changeFingerprint(ctx context.Context, id string, profile *Cli
 	}
 	var stored *string
 	if profile != nil && !profile.empty() {
+		if row.Provider == "claude" {
+			if profile.AllowedRegions != "" {
+				regions, err := NormalizeClaudeRegions([]string{profile.AllowedRegions})
+				if err != nil {
+					s.mu.Unlock()
+					return Fingerprint{}, ErrInput
+				}
+				profile.AllowedRegions = strings.Join(regions, ",")
+			}
+			// Preserve previously pinned monotonic CCVersion unless caller explicitly provided one.
+			if profile.CCVersion == "" {
+				if existing := decodeProfile(row.ClientProfile); existing.CCVersion != "" {
+					profile.CCVersion = existing.CCVersion
+				}
+			}
+		}
 		profile.Source = "manual"
 		if !profile.valid(row.Provider) {
 			s.mu.Unlock()

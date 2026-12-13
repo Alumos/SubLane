@@ -1,0 +1,180 @@
+package upstream
+
+import (
+	"bytes"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/murongg/SubLane/internal/accounts"
+)
+
+func TestEvaluateEgressVerdictCustomAllowedRegionsAndProxyIgnored(t *testing.T) {
+	blocked := []string{"CN", "RU", "IR", "KP", "SY", "CU"}
+
+	// Case 1: Proxy configured, exit IP equals direct IP -> fatal proxy_ignored.
+	r1 := EvaluateEgressVerdict(EgressReport{
+		ProxyConfigured: true,
+		Direct:          EgressTrace{OK: true, IP: "1.2.3.4", Loc: "US"},
+		Proxied:         EgressTrace{OK: true, IP: "1.2.3.4", Loc: "US"},
+	}, "", []string{"US"}, blocked)
+	if r1.Verdict != "fatal" || !r1.ProxyIgnored || r1.Reason != "proxy_ignored" {
+		t.Fatalf("expected fatal proxy_ignored, got %+v", r1)
+	}
+
+	// Case 2: Custom allowed regions = ["US", "JP"], proxy lands in SG -> fatal region_not_allowed:SG.
+	r2 := EvaluateEgressVerdict(EgressReport{
+		ProxyConfigured: true,
+		Direct:          EgressTrace{OK: true, IP: "10.0.0.1", Loc: "CN"},
+		Proxied:         EgressTrace{OK: true, IP: "5.6.7.8", Loc: "SG"},
+	}, "", []string{"US", "JP"}, blocked)
+	if r2.Verdict != "fatal" || r2.Reason != "region_not_allowed:SG" {
+		t.Fatalf("expected fatal region_not_allowed:SG, got %+v", r2)
+	}
+
+	// Case 3: Custom allowed regions = ["US", "JP"], proxy lands in JP -> ok.
+	r3 := EvaluateEgressVerdict(EgressReport{
+		ProxyConfigured: true,
+		Direct:          EgressTrace{OK: true, IP: "10.0.0.1", Loc: "CN"},
+		Proxied:         EgressTrace{OK: true, IP: "5.6.7.9", Loc: "JP"},
+	}, "", []string{"US", "JP"}, blocked)
+	if r3.Verdict != "ok" {
+		t.Fatalf("expected ok for JP in allowlist, got %+v", r3)
+	}
+
+	// Case 4: Strict allowed regions + unreachable proxy -> fail closed (fatal proxy_unreachable).
+	r4 := EvaluateEgressVerdict(EgressReport{
+		ProxyConfigured: true,
+		Direct:          EgressTrace{OK: true, IP: "10.0.0.1", Loc: "US"},
+		Proxied:         EgressTrace{OK: false, Err: "timeout"},
+	}, "", []string{"US"}, blocked)
+	if r4.Verdict != "fatal" || r4.Reason != "proxy_unreachable" {
+		t.Fatalf("expected fail-closed fatal proxy_unreachable, got %+v", r4)
+	}
+
+	// Case 5: No allowlist, direct overseas VPS (US) -> warn (no_proxy), NOT fatal.
+	r5 := EvaluateEgressVerdict(EgressReport{
+		ProxyConfigured: false,
+		Direct:          EgressTrace{OK: true, IP: "8.8.8.8", Loc: "US"},
+	}, "", nil, blocked)
+	if r5.Verdict != "warn" || r5.Reason != "no_proxy" {
+		t.Fatalf("expected warn no_proxy for overseas direct, got %+v", r5)
+	}
+
+	// Case 6: No allowlist, risky region CN -> fatal.
+	r6 := EvaluateEgressVerdict(EgressReport{
+		ProxyConfigured: false,
+		Direct:          EgressTrace{OK: true, IP: "114.114.114.114", Loc: "CN"},
+	}, "", nil, blocked)
+	if r6.Verdict != "fatal" || r6.Reason != "risky_region:CN" {
+		t.Fatalf("expected fatal risky_region:CN, got %+v", r6)
+	}
+}
+
+func TestEgressGuardBlocksWhenAccountRegionMismatches(t *testing.T) {
+	guard := NewEgressGuard(&http.Client{}, DefaultEgressProbeURL)
+	guard.RecordReport("socks5h://proxy:1080", EgressReport{
+		ProxyKey:        "socks5h://proxy:1080",
+		ProxyConfigured: true,
+		Direct:          EgressTrace{OK: true, IP: "1.1.1.1", Loc: "CN"},
+		Proxied:         EgressTrace{OK: true, IP: "2.2.2.2", Loc: "DE"},
+		Observed:        EgressTrace{OK: true, IP: "2.2.2.2", Loc: "DE"},
+		Conclusive:      true,
+		Verdict:         "ok",
+	})
+	cfg := accounts.DefaultClaudeAntiBanConfig()
+	// Account specifically restricts exit to US only -> DE must be hard-blocked with 503 egress_blocked.
+	profile := accounts.ClientProfile{AllowedRegions: "US"}
+	err := guard.Check("socks5h://proxy:1080", cfg, profile)
+	var g *ClaudeGuardError
+	if !errors.As(err, &g) || g.Status != http.StatusServiceUnavailable || g.Code != "egress_blocked" {
+		t.Fatalf("expected 503 egress_blocked, got %v", err)
+	}
+	// When account allows DE, check passes.
+	if err := guard.Check("socks5h://proxy:1080", cfg, accounts.ClientProfile{AllowedRegions: "US,DE"}); err != nil {
+		t.Fatalf("expected DE to be allowed, got %v", err)
+	}
+}
+
+func TestDetectClaudeExhaustionThreeTierResetDecision(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	reset5h := now.Add(2 * time.Hour).Unix()
+	reset7d := now.Add(4 * 24 * time.Hour).Unix()
+
+	// Tier 1: Both 5h and 7d resets present; 7d is 100% full in cached snapshot while 429 headers omit util.
+	// Must seal until 7d reset (NOT prematurely unseal at 5h!).
+	h := http.Header{
+		"Anthropic-Ratelimit-Unified-Status":                  {"rejected"},
+		"Anthropic-Ratelimit-Unified-5h-Reset":                {strings.TrimSpace(time.Unix(reset5h, 0).UTC().Format(time.RFC3339))},
+		"Anthropic-Ratelimit-Unified-7d-Reset":                {strings.TrimSpace(time.Unix(reset7d, 0).UTC().Format(time.RFC3339))},
+		"Anthropic-Ratelimit-Unified-Overage-Disabled-Reason": {"overage_not_provisioned"},
+	}
+	full7d := 100.0
+	half5h := 50.0
+	cached := &Usage{Limits: []UsageLimit{{Windows: []UsageWindow{
+		{Kind: "primary", UsedPercent: &half5h, ResetAt: &reset5h},
+		{Kind: "secondary", UsedPercent: &full7d, ResetAt: &reset7d},
+	}}}}
+	exhausted, resetAt, reason := DetectClaudeExhaustion(429, h, nil, cached, now)
+	if !exhausted || resetAt != reset7d || !strings.Contains(reason, "overage_not_provisioned") {
+		t.Fatalf("Tier 1 failed: exhausted=%v resetAt=%d (want %d) reason=%q", exhausted, resetAt, reset7d, reason)
+	}
+
+	// Tier 3: billing_error phrase without known full window -> earliest reset capped at 6h.
+	farReset := now.Add(24 * time.Hour).Unix()
+	h3 := http.Header{"Anthropic-Ratelimit-Unified-7d-Reset": {time.Unix(farReset, 0).UTC().Format(time.RFC3339)}}
+	exhausted, resetAt, _ = DetectClaudeExhaustion(400, h3, []byte(`{"error":{"type":"billing_error","message":"Your credit balance is too low"}}`), nil, now)
+	if !exhausted || resetAt != now.Unix()+claudeMaxUnknownResetSec {
+		t.Fatalf("Tier 3 cap failed: exhausted=%v resetAt=%d want=%d", exhausted, resetAt, now.Unix()+claudeMaxUnknownResetSec)
+	}
+}
+
+func TestGateFirstByteDetectsEmptyStreamAndPreservesNonEmptyStream(t *testing.T) {
+	emptyResp := &http.Response{
+		StatusCode: 200,
+		Header:     http.Header{"Content-Type": {"text/event-stream"}},
+		Body:       io.NopCloser(bytes.NewReader(nil)),
+	}
+	if _, err := GateFirstByte(emptyResp); !errors.Is(err, ErrStreamHeadFailed) {
+		t.Fatalf("expected ErrStreamHeadFailed on empty SSE stream, got %v", err)
+	}
+
+	okPayload := "event: message_start\ndata: {}\n\n"
+	okResp := &http.Response{
+		StatusCode: 200,
+		Header:     http.Header{"Content-Type": {"text/event-stream"}},
+		Body:       io.NopCloser(strings.NewReader(okPayload)),
+	}
+	gated, err := GateFirstByte(okResp)
+	if err != nil {
+		t.Fatalf("unexpected error on valid SSE stream: %v", err)
+	}
+	raw, _ := io.ReadAll(gated.Body)
+	_ = gated.Body.Close()
+	if string(raw) != okPayload {
+		t.Fatalf("first-byte gate altered payload: got %q want %q", string(raw), okPayload)
+	}
+}
+
+func TestClaudeTokenNeedsRefreshAndKeepalive(t *testing.T) {
+	now := int64(1_700_000_000)
+	// Missing expires_at -> needs refresh
+	if !accounts.ClaudeTokenNeedsRefresh(0, now-100, now, 600, 604800) {
+		t.Fatal("missing expires_at must trigger refresh")
+	}
+	// Idle > 7d -> needs refresh (keepalive)
+	if !accounts.ClaudeTokenNeedsRefresh(now+86400, now-604801, now, 600, 604800) {
+		t.Fatal("7-day idle must trigger keepalive refresh")
+	}
+	// Within 10m lead window -> needs refresh
+	if !accounts.ClaudeTokenNeedsRefresh(now+300, now-100, now, 600, 604800) {
+		t.Fatal("within lead window must trigger refresh")
+	}
+	// Fresh token -> no refresh
+	if accounts.ClaudeTokenNeedsRefresh(now+3600, now-100, now, 600, 604800) {
+		t.Fatal("fresh token should not refresh")
+	}
+}
