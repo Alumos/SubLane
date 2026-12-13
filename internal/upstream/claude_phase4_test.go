@@ -265,3 +265,18 @@ func TestClaudeTokenNeedsRefreshAndKeepalive(t *testing.T) {
 		t.Fatal("fresh token should not refresh")
 	}
 }
+
+func TestSubscriptionResetAtParsesNaiveISOAsUTC(t *testing.T) {
+	want := time.Date(2026, 10, 11, 8, 30, 0, 0, time.UTC).Unix()
+	for _, raw := range []string{
+		`"2026-10-11T08:30:00Z"`,
+		`"2026-10-11T08:30:00"`,
+		`"2026-10-11 08:30:00"`,
+		`"2026-10-11T08:30"`,
+	} {
+		got, err := subscriptionResetAt([]byte(raw))
+		if err != nil || got == nil || *got != want {
+			t.Fatalf("subscriptionResetAt(%s) = %v, %v (want %d)", raw, got, err, want)
+		}
+	}
+}

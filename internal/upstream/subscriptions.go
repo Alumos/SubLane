@@ -271,6 +271,13 @@ func (c *Client) subscriptionUsageResponse(request *http.Request) ([]byte, error
 	return raw, nil
 }
 
+var naiveUTCLayouts = []string{
+	"2006-01-02T15:04:05.999999999",
+	"2006-01-02 15:04:05.999999999",
+	"2006-01-02T15:04",
+	"2006-01-02 15:04",
+}
+
 func subscriptionResetAt(raw json.RawMessage) (*int64, error) {
 	if len(raw) == 0 || string(raw) == "null" {
 		return nil, nil
@@ -280,6 +287,7 @@ func subscriptionResetAt(raw json.RawMessage) (*int64, error) {
 		if json.Unmarshal(raw, &value) != nil {
 			return nil, ErrResponse
 		}
+		value = strings.TrimSpace(value)
 		if value == "" {
 			return nil, nil
 		}
@@ -289,6 +297,17 @@ func subscriptionResetAt(raw json.RawMessage) (*int64, error) {
 				return nil, ErrResponse
 			}
 			return &reset, nil
+		}
+		// Upstream reset timestamps without a timezone suffix are UTC; parse in UTC so container TZ
+		// never shifts quota reset windows.
+		for _, layout := range naiveUTCLayouts {
+			if parsed, err := time.ParseInLocation(layout, value, time.UTC); err == nil {
+				reset := parsed.Unix()
+				if reset < 0 {
+					return nil, ErrResponse
+				}
+				return &reset, nil
+			}
 		}
 	}
 	reset, err := strconv.ParseInt(value, 10, 64)
