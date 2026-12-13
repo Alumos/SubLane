@@ -133,7 +133,12 @@ func NewWithOptions(opts Options) *Client {
 }
 
 // EgressGuard returns the client's Cloudflare /cdn-cgi/trace dual-probe egress guard.
-func (c *Client) EgressGuard() *EgressGuard { return c.egress }
+func (c *Client) EgressGuard() *EgressGuard {
+	if c == nil {
+		return nil
+	}
+	return c.egress
+}
 
 func (c *Client) MaxRequestBody() int64 {
 	return requestBodyLimit(c.maxRequestBody)

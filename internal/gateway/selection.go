@@ -46,6 +46,9 @@ func (s *Service) selectAllocationAccount(ctx context.Context, userID, groupID i
 			return "", digest, err
 		}
 	}
+	// Resolve Claude egress blocks BEFORE opening the SQLite transaction to avoid nested DB
+	// queries deadlocking on single-connection SQLite pools.
+	claudeEgressBlocks := s.prepareClaudeEgressBlocks(ctx)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", digest, err
@@ -256,10 +259,8 @@ func (s *Service) selectAllocationAccount(ctx context.Context, userID, groupID i
 				if model != "" && !policy.AllowsResource(bound.Provider, model) {
 					return ErrModelNotAllowed
 				}
-				if bound.Provider == "claude" {
-					if err := s.checkClaudeAccountEgress(ctx, bound.ID, bound.ProxyID); err != nil {
-						return err
-					}
+				if err := claudeEgressBlocks[bound.ID]; err != nil {
+					return err
 				}
 				if err := s.accountAdmission(*bound); err != nil {
 					return err
@@ -370,12 +371,10 @@ func (s *Service) selectAllocationAccount(ctx context.Context, userID, groupID i
 				continue
 			}
 		}
-		if account.Provider == "claude" {
-			if err := s.checkClaudeAccountEgress(ctx, account.ID, account.ProxyID); err != nil {
-				route.Exclusions.Unavailable = min(maxRouteCount, route.Exclusions.Unavailable+1)
-				egressErr = err
-				continue
-			}
+		if err := claudeEgressBlocks[account.ID]; err != nil {
+			route.Exclusions.Unavailable = min(maxRouteCount, route.Exclusions.Unavailable+1)
+			egressErr = err
+			continue
 		}
 		if err := s.accountAdmission(account); err != nil {
 			route.Exclusions.reject(err)

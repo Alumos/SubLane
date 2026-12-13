@@ -289,8 +289,10 @@ func (c *Client) runSDK(ctx context.Context, credential accounts.Credential, bod
 			executor = scoped.ForAPIKey()
 		}
 	}
+	claudeVer := ""
 	if credential.Kind() == "claude" {
-		executor, err = c.versionedClaudeExecutor(ctx, c.currentClaudeVersion())
+		claudeVer = c.currentClaudeVersion()
+		executor, err = c.versionedClaudeExecutor(ctx, claudeVer)
 		if err != nil {
 			return nil, err
 		}
@@ -331,7 +333,7 @@ func (c *Client) runSDK(ctx context.Context, credential accounts.Credential, bod
 	version := c.codexVersion()
 	transport := c.executionTransport(credential, headers, body)
 	transport.claudeExec = claudeExec
-	transport.claudeDefaultVer = c.currentClaudeVersion()
+	transport.claudeDefaultVer = claudeVer
 	if credential.Kind() == "codex" {
 		transport.codex = newCodexIdentity(credential, headers)
 		body = transport.codex.rewriteBody(body)

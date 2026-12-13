@@ -65,8 +65,12 @@ export const claudeAntiBanConfigSchema = z.object({
   shared_device_id: z.string().default(''),
   rewrite_user_id: z.enum(['off', 'device', 'full']).default('device'),
   session_id_ttl_sec: z.number().int().nonnegative().default(21600),
-  default_key_mode: z.enum(['passthrough', 'claude_code']).default('passthrough'),
-  key_policies: z.record(z.string(), z.enum(['passthrough', 'claude_code'])).optional(),
+  default_key_mode: z
+    .enum(['passthrough', 'claude_code'])
+    .default('passthrough'),
+  key_policies: z
+    .record(z.string(), z.enum(['passthrough', 'claude_code']))
+    .optional(),
   header_mode: z.enum(['union', 'canonical', 'off']).default('union'),
   stego_mode: z.enum(['strip', 'block', 'log', 'off']).default('strip'),
   identity_mode: z.enum(['block', 'log', 'off']).default('block'),
@@ -74,7 +78,9 @@ export const claudeAntiBanConfigSchema = z.object({
   image_max_tokens: z.number().int().positive().default(1600),
   model_limits: z.record(z.string(), claudeModelLimitSchema).optional(),
   egress_guard_mode: z.enum(['block', 'warn', 'off']).default('block'),
-  blocked_regions: z.array(z.string()).default(['CN', 'RU', 'IR', 'KP', 'SY', 'CU']),
+  blocked_regions: z
+    .array(z.string())
+    .default(['CN', 'RU', 'IR', 'KP', 'SY', 'CU']),
   allowed_regions: z.array(z.string()).default([]),
   token_auto_refresh: z.boolean().default(true),
   token_refresh_lead_sec: z.number().int().positive().default(600),
@@ -82,7 +88,9 @@ export const claudeAntiBanConfigSchema = z.object({
 })
 
 export const claudeAntiBanResponseSchema = z.object({
-  config: claudeAntiBanConfigSchema.default(() => claudeAntiBanConfigSchema.parse({})),
+  config: claudeAntiBanConfigSchema.default(() =>
+    claudeAntiBanConfigSchema.parse({}),
+  ),
   egress: z.record(z.string(), egressReportSchema).default({}),
 })
 

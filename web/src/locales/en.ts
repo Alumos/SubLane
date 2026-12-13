@@ -2047,11 +2047,13 @@ export const en = {
     'For image model requests: the image share of input tokens, charged at the image input rate. Leave empty otherwise.',
   fingerprintCCVersion: 'Pinned Claude Code version',
   fingerprintAllowedRegions: 'Allowed exit regions',
-  fingerprintAllowedRegionsHint: 'Comma-separated ISO country codes (e.g. US,JP). When set, all Claude traffic is cut off if the proxy exits elsewhere.',
+  fingerprintAllowedRegionsHint:
+    'Comma-separated ISO country codes (e.g. US,JP). When set, all Claude traffic is cut off if the proxy exits elsewhere.',
   claudeShareThisDevice: 'Use as shared device',
   claudeDeviceSharedDone: 'Shared across pool',
   claudeAntiBanTitle: 'Claude anti-ban guard',
-  claudeAntiBanDescription: 'Align Claude Code wire headers, attribution fingerprints, steganography filtering, region egress gates, and OAuth keepalive.',
+  claudeAntiBanDescription:
+    'Align Claude Code wire headers, attribution fingerprints, steganography filtering, region egress gates, and OAuth keepalive.',
   claudeAntiBanCheckEgress: 'Check egress now',
   claudeAntiBanDefaultKeyMode: 'Default API key fingerprint policy',
   claudeAntiBanModePassthrough: 'Passthrough (auto-fill Claude Code headers)',
@@ -2075,7 +2077,8 @@ export const en = {
   claudeAntiBanEgressWarn: 'Warn only',
   claudeAntiBanSessionTTL: 'Session idle TTL (seconds)',
   claudeAntiBanAllowedRegions: 'Allowed exit regions (allowlist)',
-  claudeAntiBanAllowedRegionsHint: 'ISO codes such as US,JP. Any Claude exit outside these regions is completely cut off.',
+  claudeAntiBanAllowedRegionsHint:
+    'ISO codes such as US,JP. Any Claude exit outside these regions is completely cut off.',
   claudeAntiBanBlockedRegions: 'Blocked high-risk regions',
   claudeAntiBanAttribution: 'Inject & pin billing attribution header',
   claudeAntiBanKeepalive: 'Proactive OAuth refresh & 7-day keepalive',

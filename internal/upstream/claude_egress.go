@@ -310,6 +310,16 @@ func (g *EgressGuard) Report(proxyKey string, allowedRegions, blockedRegions []s
 	return EvaluateEgressVerdict(rep, lastIP, allowedRegions, blockedRegions), true
 }
 
+// HasReports reports whether at least one egress probe result is currently cached.
+func (g *EgressGuard) HasReports() bool {
+	if g == nil {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return len(g.reports) > 0
+}
+
 // AllReports returns a snapshot of all cached egress reports.
 func (g *EgressGuard) AllReports() map[string]EgressReport {
 	g.mu.Lock()

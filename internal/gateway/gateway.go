@@ -124,6 +124,35 @@ func (s *Service) MaxRequestBody() int64 {
 	return s.provider.MaxRequestBody()
 }
 
+// prepareClaudeEgressBlocks evaluates cached Cloudflare egress verdicts for Claude accounts
+// outside of any SQLite transaction so selection never opens a second DB connection under tx.
+func (s *Service) prepareClaudeEgressBlocks(ctx context.Context) map[string]error {
+	if s.provider == nil || s.provider.EgressGuard() == nil || !s.provider.EgressGuard().HasReports() {
+		return nil
+	}
+	antiBan, err := s.accounts.ClaudeAntiBan(ctx)
+	if err != nil || antiBan.EgressGuardMode != "block" {
+		return nil
+	}
+	list, err := s.accounts.List(ctx)
+	if err != nil {
+		return nil
+	}
+	var blocked map[string]error
+	for _, acc := range list {
+		if acc.Provider != "claude" {
+			continue
+		}
+		if err := s.checkClaudeAccountEgress(ctx, acc.ID, acc.ProxyID); err != nil {
+			if blocked == nil {
+				blocked = make(map[string]error)
+			}
+			blocked[acc.ID] = err
+		}
+	}
+	return blocked
+}
+
 // checkClaudeAccountEgress enforces the workspace egress guard & custom allowed-region allowlist
 // for a Claude account before dispatching any upstream traffic.
 func (s *Service) checkClaudeAccountEgress(ctx context.Context, accountID, proxyID string) error {

@@ -330,7 +330,9 @@ export function AccountFingerprint({
                     <Input
                       id="fingerprint-cc-version"
                       value={values.cc_version}
-                      onChange={(event) => set('cc_version')(event.target.value)}
+                      onChange={(event) =>
+                        set('cc_version')(event.target.value)
+                      }
                       placeholder={`${t('fingerprintAutomatic')} · 2.1.293`}
                       maxLength={32}
                       disabled={busy}
@@ -394,9 +396,7 @@ export function AccountFingerprint({
                           : 'fingerprintDevice',
                       )}
                       :{' '}
-                      <code className="font-mono">
-                        {query.data.device_id}…
-                      </code>
+                      <code className="font-mono">{query.data.device_id}…</code>
                     </p>
                     {query.data.provider === 'claude' && (
                       <Button

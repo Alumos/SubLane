@@ -1875,11 +1875,13 @@ export const zh: Record<keyof typeof en, string> = {
     '仅用于生图模型请求：输入 Token 中属于图片的部分，按图片输入价计费。其他请求留空即可。',
   fingerprintCCVersion: '钉扎的 Claude Code 版本',
   fingerprintAllowedRegions: '允许出口地区',
-  fingerprintAllowedRegionsHint: '逗号分隔的 ISO 国家/地区码（如 US,JP）。设置后若代理出口不在指定地区，将完全切断该账号所有 Claude 流量。',
+  fingerprintAllowedRegionsHint:
+    '逗号分隔的 ISO 国家/地区码（如 US,JP）。设置后若代理出口不在指定地区，将完全切断该账号所有 Claude 流量。',
   claudeShareThisDevice: '设为共享设备指纹',
   claudeDeviceSharedDone: '已设为全池共享',
   claudeAntiBanTitle: 'Claude 防封与风控守卫',
-  claudeAntiBanDescription: '对齐 Claude Code 线缆头序、归因指纹、隐写清洗、自定义地区出口硬闸与 OAuth 7 天保活。',
+  claudeAntiBanDescription:
+    '对齐 Claude Code 线缆头序、归因指纹、隐写清洗、自定义地区出口硬闸与 OAuth 7 天保活。',
   claudeAntiBanCheckEgress: '立即检测出口',
   claudeAntiBanDefaultKeyMode: '默认 API Key 指纹策略',
   claudeAntiBanModePassthrough: '兼容伪装（自动补齐 Claude Code 规范头）',
@@ -1903,7 +1905,8 @@ export const zh: Record<keyof typeof en, string> = {
   claudeAntiBanEgressWarn: '仅告警不阻断',
   claudeAntiBanSessionTTL: '派生会话空闲超时（秒）',
   claudeAntiBanAllowedRegions: '自定义允许出口地区（白名单）',
-  claudeAntiBanAllowedRegionsHint: '填写 ISO 国家码如 US,JP。设置后若代理出口不在白名单地区，将完全切断上游通信。',
+  claudeAntiBanAllowedRegionsHint:
+    '填写 ISO 国家码如 US,JP。设置后若代理出口不在白名单地区，将完全切断上游通信。',
   claudeAntiBanBlockedRegions: '高风险禁止地区（黑名单）',
   claudeAntiBanAttribution: '自动注入并单调钉扎归因头（cc_version）',
   claudeAntiBanKeepalive: '启用 OAuth 主动预刷新与 7 天保活',
