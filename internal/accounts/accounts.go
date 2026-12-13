@@ -273,6 +273,17 @@ func (s *Service) save(ctx context.Context, name string, credential Credential, 
 	if n == 0 {
 		return Account{}, ErrDuplicate
 	}
+	if credential.Kind() == "claude" {
+		if _, err := queries.SetClientIdentity(ctx, db.SetClientIdentityParams{
+			ID:              id,
+			TenantID:        s.tenantID,
+			FingerprintMode: "off",
+			TlsFingerprint:  true,
+			UpdatedAt:       now,
+		}); err != nil {
+			return Account{}, err
+		}
+	}
 	if err := audit.Record(ctx, queries, "account.create", "account", id); err != nil {
 		return Account{}, err
 	}

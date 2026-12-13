@@ -55,7 +55,7 @@ func TestManualFingerprintValidatesAndResetRelearns(t *testing.T) {
 		t.Fatal(err)
 	}
 	before, err := s.Fingerprint(ctx, account.ID)
-	if err != nil || before.Provider != "claude" || len(before.DeviceID) != 8 || before.Profile.Source != "" {
+	if err != nil || before.Provider != "claude" || len(before.DeviceID) != 8 || before.Profile.Source != "" || !before.Identity.TLS {
 		t.Fatalf("initial fingerprint: %+v %v", before, err)
 	}
 	if _, err := s.SetFingerprint(ctx, account.ID, ClientProfile{OS: "Plan9"}, ClientIdentity{Mode: "off"}); !errors.Is(err, ErrInput) {
