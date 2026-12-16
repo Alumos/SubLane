@@ -21,8 +21,10 @@ func TestPersonalStatisticsUseTheUserIndex(t *testing.T) {
 			}
 			s.SetTimeZone(zones)
 			index := "usage_daily_user"
+			wantChecked := 6
 			if zone != "UTC" {
 				index = "usage_minutes_user"
+				wantChecked = 5
 			}
 			if _, err := s.UserStatistics(context.Background(), 1, 90); err != nil {
 				t.Fatal(err)
@@ -31,6 +33,10 @@ func TestPersonalStatisticsUseTheUserIndex(t *testing.T) {
 			for _, query := range meter.take() {
 				if !strings.Contains(query.sql, "SUM(s.requests)") {
 					continue
+				}
+				expectedIndex := index
+				if strings.Contains(query.sql, "FROM usage_account_hourly") {
+					expectedIndex = "usage_account_hourly_user"
 				}
 				rows, err := s.db.Query("EXPLAIN QUERY PLAN "+query.sql, query.args...)
 				if err != nil {
@@ -44,7 +50,7 @@ func TestPersonalStatisticsUseTheUserIndex(t *testing.T) {
 					if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
 						t.Fatal(err)
 					}
-					indexed = indexed || strings.Contains(detail, index)
+					indexed = indexed || strings.Contains(detail, expectedIndex)
 					if strings.HasPrefix(detail, "SCAN w ") {
 						windowScan = step
 					}
@@ -65,8 +71,8 @@ func TestPersonalStatisticsUseTheUserIndex(t *testing.T) {
 				}
 				checked++
 			}
-			if checked != 4 {
-				t.Fatalf("checked %d personal summary queries, want 4", checked)
+			if checked != wantChecked {
+				t.Fatalf("checked %d personal summary queries, want %d", checked, wantChecked)
 			}
 		})
 	}

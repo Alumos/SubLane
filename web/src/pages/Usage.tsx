@@ -98,7 +98,7 @@ function UsageReport({ scope, userID }: { scope: UsageScope; userID: number }) {
   const rows = query.data
     ? view === 'days'
       ? trackedDays(query.data)
-      : query.data[view]
+      : (query.data[view] ?? [])
     : []
   const totals = query.data?.totals
   const rowName = (row: Statistic) =>
@@ -301,7 +301,7 @@ function UsageReport({ scope, userID }: { scope: UsageScope; userID: number }) {
                   {
                     label: 'usageEstimatedCost',
                     value: formatMicroUSD(
-                      totals.estimated_cost_micro_usd,
+                      totals.estimated_cost_micro_usd ?? 0,
                       i18n.resolvedLanguage ?? 'en',
                     ),
                   },
@@ -444,7 +444,7 @@ function UsageReport({ scope, userID }: { scope: UsageScope; userID: number }) {
                             </td>
                             <td className="whitespace-nowrap px-4 py-4 tabular-nums">
                               {formatMicroUSD(
-                                row.estimated_cost_micro_usd,
+                                row.estimated_cost_micro_usd ?? 0,
                                 i18n.resolvedLanguage ?? 'en',
                               )}
                             </td>

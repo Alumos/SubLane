@@ -33,20 +33,20 @@ var (
 const maxActiveKeys = 20
 
 type Key struct {
-	ID                 int64  `json:"id"`
-	GroupID            int64  `json:"group_id"`
-	GroupName          string `json:"group_name"`
-	GroupAccess        string `json:"group_access"`
-	Name               string `json:"name"`
-	Prefix             string `json:"prefix"`
-	CreatedAt          int64  `json:"created_at"`
-	LastUsedAt         *int64 `json:"last_used_at"`
-	RevokedAt          *int64 `json:"revoked_at"`
-	Enabled            bool   `json:"enabled"`
-	ExpiresAt          *int64 `json:"expires_at"`
-	Copyable           bool   `json:"copyable"`
-	SchemeID           int64  `json:"scheme_id"`
-	SchemeName         string `json:"scheme_name"`
+	ID                    int64  `json:"id"`
+	GroupID               int64  `json:"group_id"`
+	GroupName             string `json:"group_name"`
+	GroupAccess           string `json:"group_access"`
+	Name                  string `json:"name"`
+	Prefix                string `json:"prefix"`
+	CreatedAt             int64  `json:"created_at"`
+	LastUsedAt            *int64 `json:"last_used_at"`
+	RevokedAt             *int64 `json:"revoked_at"`
+	Enabled               bool   `json:"enabled"`
+	ExpiresAt             *int64 `json:"expires_at"`
+	Copyable              bool   `json:"copyable"`
+	SchemeID              int64  `json:"scheme_id"`
+	SchemeName            string `json:"scheme_name"`
 	AllocationRequired    bool   `json:"allocation_required"`
 	CanRestore            bool   `json:"can_restore"`
 	EstimatedCostMicroUSD int64  `json:"estimated_cost_micro_usd"`

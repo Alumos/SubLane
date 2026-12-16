@@ -1,6 +1,6 @@
 -- Per-account hourly usage rollup so usage statistics can break down requests, tokens, and
 -- estimated USD cost by upstream account over the full 90-day retention window.
-CREATE TABLE usage_account_hourly (
+CREATE TABLE IF NOT EXISTS usage_account_hourly (
  tenant_id INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
  hour INTEGER NOT NULL,
  user_id INTEGER NOT NULL,
@@ -25,11 +25,12 @@ CREATE TABLE usage_account_hourly (
  PRIMARY KEY(tenant_id,hour,user_id,key_id,group_id,account_id,provider,model)
 );
 
-CREATE INDEX usage_account_hourly_tenant_hour ON usage_account_hourly(tenant_id,hour);
-CREATE INDEX usage_account_hourly_retention ON usage_account_hourly(hour);
+CREATE INDEX IF NOT EXISTS usage_account_hourly_tenant_hour ON usage_account_hourly(tenant_id,hour);
+CREATE INDEX IF NOT EXISTS usage_account_hourly_user ON usage_account_hourly(tenant_id,user_id,hour);
+CREATE INDEX IF NOT EXISTS usage_account_hourly_retention ON usage_account_hourly(hour);
 
 -- Backfill recent retained request records so per-account usage is immediately populated on upgrade.
-INSERT INTO usage_account_hourly(
+INSERT OR IGNORE INTO usage_account_hourly(
  tenant_id,hour,user_id,key_id,group_id,account_id,provider,model,
  requests,completed,incomplete,errors,canceled,rejected,duration_ms,
  input_tokens,output_tokens,cached_tokens,input_reported,output_reported,cached_reported

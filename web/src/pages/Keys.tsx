@@ -303,21 +303,21 @@ function KeyManager({ userID }: { userID: number }) {
                     <p
                       className="font-medium"
                       title={
-                        key.usage_requests > 0
-                          ? `${counts.format(key.usage_input_tokens)} / ${counts.format(key.usage_output_tokens)}`
+                        (key.usage_requests ?? 0) > 0
+                          ? `${counts.format(key.usage_input_tokens ?? 0)} / ${counts.format(key.usage_output_tokens ?? 0)}`
                           : undefined
                       }
                     >
                       {formatMicroUSD(
-                        key.estimated_cost_micro_usd,
+                        key.estimated_cost_micro_usd ?? 0,
                         i18n.resolvedLanguage ?? 'en',
                       )}
                     </p>
-                    {key.usage_requests > 0 && (
+                    {(key.usage_requests ?? 0) > 0 && (
                       <p className="mt-1 text-xs text-muted-foreground">
                         {t('keyUsageSummary', {
-                          requests: counts.format(key.usage_requests),
-                          tokens: `${compact.format(key.usage_input_tokens)} / ${compact.format(key.usage_output_tokens)}`,
+                          requests: counts.format(key.usage_requests ?? 0),
+                          tokens: `${compact.format(key.usage_input_tokens ?? 0)} / ${compact.format(key.usage_output_tokens ?? 0)}`,
                         })}
                       </p>
                     )}
