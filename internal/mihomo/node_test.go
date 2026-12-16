@@ -4,6 +4,8 @@ import (
 	"encoding/base64"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 func TestParseShareURIsAndEncodeRoundTrip(t *testing.T) {
@@ -125,5 +127,64 @@ func TestRenderMihomoRulesIncludesClaudeOpenAIAndAnthropicIPs(t *testing.T) {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("missing expected rule %q", want)
 		}
+	}
+}
+
+func TestRenderConfigYAMLFailsClosedWithMatchReject(t *testing.T) {
+	mgr := &Manager{
+		ctrlPort: 19090,
+		secret:   "test-secret",
+		nodes: map[string]*managedNode{
+			"tw-ss": {
+				id:         "tw-ss",
+				proxyName:  "node_tw-ss",
+				listenName: "in_tw-ss",
+				localPort:  18080,
+				proxyMap: map[string]any{
+					"type":     "ss",
+					"server":   "tw.example.com",
+					"port":     8388,
+					"cipher":   "aes-256-gcm",
+					"password": "secret",
+					"udp":      true,
+				},
+			},
+		},
+	}
+	raw, err := mgr.renderConfigYAML()
+	if err != nil {
+		t.Fatalf("renderConfigYAML failed: %v", err)
+	}
+	var cfg struct {
+		MixedPort   int    `yaml:"mixed-port"`
+		AllowLAN    bool   `yaml:"allow-lan"`
+		BindAddress string `yaml:"bind-address"`
+		DNS         struct {
+			Enable       bool `yaml:"enable"`
+			RespectRules bool `yaml:"respect-rules"`
+		} `yaml:"dns"`
+		Listeners []struct {
+			Name   string `yaml:"name"`
+			Type   string `yaml:"type"`
+			Listen string `yaml:"listen"`
+			Port   int    `yaml:"port"`
+			Proxy  string `yaml:"proxy"`
+		} `yaml:"listeners"`
+		Rules []string `yaml:"rules"`
+	}
+	if err := yaml.Unmarshal(raw, &cfg); err != nil {
+		t.Fatalf("unmarshal rendered yaml failed: %v", err)
+	}
+	if cfg.MixedPort != 0 || cfg.AllowLAN || cfg.BindAddress != "127.0.0.1" {
+		t.Fatalf("unexpected loopback isolation config: %+v", cfg)
+	}
+	if !cfg.DNS.Enable || cfg.DNS.RespectRules {
+		t.Fatalf("expected dns.enable=true and dns.respect-rules=false, got %+v", cfg.DNS)
+	}
+	if len(cfg.Listeners) != 1 || cfg.Listeners[0].Proxy != "node_tw-ss" || cfg.Listeners[0].Listen != "127.0.0.1" {
+		t.Fatalf("unexpected listeners: %+v", cfg.Listeners)
+	}
+	if len(cfg.Rules) != 1 || cfg.Rules[0] != "MATCH,REJECT" {
+		t.Fatalf("expected fail-closed [MATCH,REJECT] rules, got %v", cfg.Rules)
 	}
 }

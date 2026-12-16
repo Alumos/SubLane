@@ -321,11 +321,14 @@ func (m *Manager) renderConfigYAML() ([]byte, error) {
 		"dns": map[string]any{
 			"enable":        true,
 			"enhanced-mode": "normal",
+			"respect-rules": false,
 			"nameserver":    []string{"https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"},
 		},
 		"proxies":   proxies,
 		"listeners": listeners,
-		"rules":     []string{"MATCH,DIRECT"},
+		// Each per-node SOCKS listener pins SpecialProxy (bypassing rules); fail closed for any
+		// unexpected unmatched traffic so meowx-core never falls back to host DIRECT IPv4/IPv6.
+		"rules": []string{"MATCH,REJECT"},
 	}
 	return yaml.Marshal(doc)
 }
