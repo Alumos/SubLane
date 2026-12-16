@@ -72,6 +72,23 @@ func (h *keyHTTP) list(w http.ResponseWriter, r *http.Request) {
 		keyError(w, err)
 		return
 	}
+	if h.gateway != nil && len(page.Keys) > 0 {
+		ids := make([]int64, 0, len(page.Keys))
+		for _, k := range page.Keys {
+			ids = append(ids, k.ID)
+		}
+		if usageByKey, uErr := h.gateway.KeyUsageCosts(r.Context(), sessionUser(r).ID, ids); uErr == nil {
+			for i := range page.Keys {
+				if sum, ok := usageByKey[page.Keys[i].ID]; ok {
+					page.Keys[i].EstimatedCostMicroUSD = sum.EstimatedCostMicroUSD
+					page.Keys[i].UsageRequests = sum.Requests
+					page.Keys[i].UsageInputTokens = sum.InputTokens
+					page.Keys[i].UsageOutputTokens = sum.OutputTokens
+					page.Keys[i].UsageHasUnpriced = sum.HasUnpriced
+				}
+			}
+		}
+	}
 	writeJSON(w, 200, page)
 }
 

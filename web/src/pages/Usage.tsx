@@ -12,6 +12,7 @@ import {
   type UsageScope,
 } from '@/lib/statistics'
 import { Button } from '@/components/ui/Button'
+import { formatMicroUSD } from '@/lib/pricing'
 import { ExportCSV } from '@/components/ExportCSV'
 import { statisticsRows } from '@/lib/csv'
 import { UsageChart } from '@/components/UsageChart'
@@ -59,9 +60,9 @@ function UsageReport({ scope, userID }: { scope: UsageScope; userID: number }) {
   const [selectedKey, setSelectedKey] = useState<APIKey | null>(null)
   const [metric, setMetric] = useState<UsageMetric>('requests')
   const [showDetails, setShowDetails] = useState(false)
-  const [view, setView] = useState<'days' | 'models' | 'groups' | 'members'>(
-    'days',
-  )
+  const [view, setView] = useState<
+    'days' | 'models' | 'groups' | 'keys' | 'accounts' | 'members'
+  >('days')
   const query = useQuery(
     statisticsOptions(client, userID, scope, days, selectedKey?.id),
   )
@@ -90,6 +91,8 @@ function UsageReport({ scope, userID }: { scope: UsageScope; userID: number }) {
     days: 'usageDaily',
     models: 'usageModels',
     groups: 'accountGroups',
+    keys: 'usageKeys',
+    accounts: 'usageAccounts',
     members: 'usageMembers',
   } as const
   const rows = query.data
@@ -103,7 +106,9 @@ function UsageReport({ scope, userID }: { scope: UsageScope; userID: number }) {
       ? date.format(Number(row.id) * 1000)
       : row.name === '[other models]'
         ? t('usageOtherModels')
-        : row.name || t('statisticsUnknown')
+        : row.name === '[unattributed]'
+          ? t('usageUnattributedKey')
+          : row.name || t('statisticsUnknown')
   const tokens = (count: number, reported: number) =>
     reported > 0 ? number.format(count) : '—'
   const compactTokens = (count: number, reported: number) =>
@@ -265,7 +270,7 @@ function UsageReport({ scope, userID }: { scope: UsageScope; userID: number }) {
                 zone: timeZone,
               })}
             </p>
-            <dl className="grid grid-cols-2 gap-x-6 gap-y-6 border-y border-border py-6 lg:grid-cols-4">
+            <dl className="grid grid-cols-2 gap-x-6 gap-y-6 border-y border-border py-6 lg:grid-cols-5">
               {(
                 [
                   {
@@ -292,6 +297,13 @@ function UsageReport({ scope, userID }: { scope: UsageScope; userID: number }) {
                         totals.output_tokens,
                         totals.output_reported,
                       ),
+                  },
+                  {
+                    label: 'usageEstimatedCost',
+                    value: formatMicroUSD(
+                      totals.estimated_cost_micro_usd,
+                      i18n.resolvedLanguage ?? 'en',
+                    ),
                   },
                 ] as const
               ).map((item) => (
@@ -383,6 +395,7 @@ function UsageReport({ scope, userID }: { scope: UsageScope; userID: number }) {
                               'usageCompletionRate',
                               'usageAverageDuration',
                               'requestTokens',
+                              'usageEstimatedCost',
                             ] as const
                           ).map((label) => (
                             <th
@@ -428,6 +441,12 @@ function UsageReport({ scope, userID }: { scope: UsageScope; userID: number }) {
                                     {t('usageReportedOnly')}
                                   </span>
                                 )}
+                            </td>
+                            <td className="whitespace-nowrap px-4 py-4 tabular-nums">
+                              {formatMicroUSD(
+                                row.estimated_cost_micro_usd,
+                                i18n.resolvedLanguage ?? 'en',
+                              )}
                             </td>
                           </tr>
                         ))}

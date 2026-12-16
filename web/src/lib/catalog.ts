@@ -19,9 +19,21 @@ const capabilitiesSchema = z.object({
 const capabilitiesMapSchema = z
   .record(z.string().min(1).max(160), capabilitiesSchema)
   .default({})
+const modelPriceSchema = z.object({
+  input: z.number().int().nonnegative(),
+  cached: z.number().int().nonnegative(),
+  output: z.number().int().nonnegative(),
+  source: z.string().optional().default(''),
+})
+const pricesMapSchema = z
+  .record(z.string().min(1).max(160), modelPriceSchema)
+  .optional()
+  .default({})
 export type ModelCapabilities = z.infer<typeof capabilitiesSchema>
+export type CatalogModelPrice = z.infer<typeof modelPriceSchema>
 const snapshotSchema = z.object({
   capabilities: capabilitiesMapSchema,
+  prices: pricesMapSchema,
   models: z.array(z.string().min(1).max(128)).max(512),
   hidden_models: z.array(z.string().min(1).max(128)).max(512).default([]),
   updated_at: z.number().int().nonnegative(),
@@ -35,6 +47,7 @@ const snapshotSchema = z.object({
 })
 const groupSchema = z.object({
   capabilities: capabilitiesMapSchema,
+  prices: pricesMapSchema,
   hidden_models: z.array(z.string().min(1).max(160)).max(4096).default([]),
   models: z
     .array(
@@ -97,6 +110,7 @@ async function readCatalog(
       ...value.capabilities,
       ...Object.fromEntries(value.models.map((model) => [model.id, model])),
     },
+    prices: value.prices,
     hidden_models: value.hidden_models,
     updated_at: 0,
     server_time: value.server_time,

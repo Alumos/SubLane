@@ -18,6 +18,12 @@ const metricsSchema = z.object({
   input_reported: z.number().int().nonnegative(),
   output_reported: z.number().int().nonnegative(),
   cached_reported: z.number().int().nonnegative(),
+  estimated_cost_micro_usd: z
+    .number()
+    .int()
+    .nonnegative()
+    .optional()
+    .default(0),
 })
 const statisticSchema = metricsSchema.extend({
   id: z.string(),
@@ -63,6 +69,8 @@ const statisticsSchema = z.object({
   members: z.array(statisticSchema).max(20),
   models: z.array(statisticSchema).max(20),
   groups: z.array(statisticSchema).max(20),
+  keys: z.array(statisticSchema).max(50).optional().default([]),
+  accounts: z.array(statisticSchema).max(50).optional().default([]),
   activity: activitySchema,
 })
 export type Activity = z.infer<typeof activitySchema>

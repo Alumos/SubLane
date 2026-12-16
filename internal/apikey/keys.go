@@ -47,8 +47,13 @@ type Key struct {
 	Copyable           bool   `json:"copyable"`
 	SchemeID           int64  `json:"scheme_id"`
 	SchemeName         string `json:"scheme_name"`
-	AllocationRequired bool   `json:"allocation_required"`
-	CanRestore         bool   `json:"can_restore"`
+	AllocationRequired    bool   `json:"allocation_required"`
+	CanRestore            bool   `json:"can_restore"`
+	EstimatedCostMicroUSD int64  `json:"estimated_cost_micro_usd"`
+	UsageRequests         int64  `json:"usage_requests"`
+	UsageInputTokens      int64  `json:"usage_input_tokens"`
+	UsageOutputTokens     int64  `json:"usage_output_tokens"`
+	UsageHasUnpriced      bool   `json:"usage_has_unpriced,omitempty"`
 }
 type UpdateInput struct {
 	Name      string `json:"name"`

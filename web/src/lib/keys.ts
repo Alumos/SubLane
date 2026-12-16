@@ -22,6 +22,16 @@ const keySchema = z.object({
   revoked_at: z.number().int().nullable(),
   enabled: z.boolean(),
   expires_at: z.number().int().nullable(),
+  estimated_cost_micro_usd: z
+    .number()
+    .int()
+    .nonnegative()
+    .optional()
+    .default(0),
+  usage_requests: z.number().int().nonnegative().optional().default(0),
+  usage_input_tokens: z.number().int().nonnegative().optional().default(0),
+  usage_output_tokens: z.number().int().nonnegative().optional().default(0),
+  usage_has_unpriced: z.boolean().optional().default(false),
 })
 const pageSchema = z.object({
   keys: z.array(keySchema).max(100),

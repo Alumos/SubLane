@@ -25,19 +25,36 @@ type multiHTTP struct {
 	tenancy    *tenants.Service
 	publicURL  string
 	forTenant  func(int64) http.Handler
+	onDelete   func(context.Context, int64, []string)
+}
+
+// MultiOption configures optional lifecycle hooks on the multi-workspace router.
+type MultiOption func(*multiHTTP)
+
+// WithTenantDeleted registers a cleanup callback invoked after a workspace is permanently deleted.
+func WithTenantDeleted(fn func(context.Context, int64, []string)) MultiOption {
+	return func(h *multiHTTP) { h.onDelete = fn }
 }
 
 // Browser requests select a workspace; gateway requests use the key's stored binding.
-func NewMulti(connection *sql.DB, identity *auth.Service, tenancy *tenants.Service, publicURL string, tenantHandler func(int64) http.Handler) http.Handler {
+func NewMulti(connection *sql.DB, identity *auth.Service, tenancy *tenants.Service, publicURL string, tenantHandler func(int64) http.Handler, opts ...MultiOption) http.Handler {
 	h := &multiHTTP{connection: connection, identity: identity, tenancy: tenancy, publicURL: publicURL, forTenant: tenantHandler}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(h)
+		}
+	}
 	router := chi.NewRouter()
 	router.Use(requestLogging)
 	routeErrors(router)
+	originGuard := (&authHTTP{publicURL: publicURL}).requireOrigin
 	router.Route("/api/workspaces", func(global chi.Router) {
 		routeErrors(global)
 		global.Use(h.requireGlobalUser)
 		global.Get("/", h.list)
-		global.With((&authHTTP{publicURL: publicURL}).requireOrigin).Post("/", h.create)
+		global.With(originGuard).Post("/", h.create)
+		global.With(originGuard).Patch("/{id}", h.rename)
+		global.With(originGuard).Delete("/{id}", h.delete)
 	})
 	gateway := http.HandlerFunc(h.gateway)
 	router.Handle("/v1", gateway)
@@ -100,6 +117,65 @@ func (h *multiHTTP) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 201, created)
+}
+
+func (h *multiHTTP) rename(w http.ResponseWriter, r *http.Request) {
+	tenantID, err := pathID(r)
+	if err != nil || tenantID <= 0 {
+		writeJSON(w, 400, map[string]string{"error": "invalid_input"})
+		return
+	}
+	var input struct {
+		Name string `json:"name"`
+	}
+	if !decodeJSON(w, r, &input) {
+		return
+	}
+	userID, _ := r.Context().Value(globalUserKey{}).(int64)
+	updated, err := h.tenancy.Rename(r.Context(), userID, tenantID, input.Name)
+	if err != nil {
+		switch {
+		case errors.Is(err, tenants.ErrInput):
+			writeJSON(w, 400, map[string]string{"error": "invalid_input"})
+		case errors.Is(err, tenants.ErrForbidden):
+			writeJSON(w, 403, map[string]string{"error": "forbidden"})
+		case errors.Is(err, tenants.ErrWorkspaceNotFound):
+			writeJSON(w, 404, map[string]string{"error": "workspace_not_found"})
+		default:
+			writeJSON(w, 503, map[string]string{"error": "unavailable"})
+		}
+		return
+	}
+	writeJSON(w, 200, updated)
+}
+
+func (h *multiHTTP) delete(w http.ResponseWriter, r *http.Request) {
+	tenantID, err := pathID(r)
+	if err != nil || tenantID <= 0 {
+		writeJSON(w, 400, map[string]string{"error": "invalid_input"})
+		return
+	}
+	userID, _ := r.Context().Value(globalUserKey{}).(int64)
+	proxyIDs, err := h.tenancy.Delete(r.Context(), userID, tenantID)
+	if err != nil {
+		switch {
+		case errors.Is(err, tenants.ErrInput):
+			writeJSON(w, 400, map[string]string{"error": "invalid_input"})
+		case errors.Is(err, tenants.ErrForbidden):
+			writeJSON(w, 403, map[string]string{"error": "forbidden"})
+		case errors.Is(err, tenants.ErrWorkspaceNotFound):
+			writeJSON(w, 404, map[string]string{"error": "workspace_not_found"})
+		case errors.Is(err, tenants.ErrDefaultWorkspace):
+			writeJSON(w, 409, map[string]string{"error": "default_workspace_protected"})
+		default:
+			writeJSON(w, 503, map[string]string{"error": "unavailable"})
+		}
+		return
+	}
+	if h.onDelete != nil {
+		h.onDelete(r.Context(), tenantID, proxyIDs)
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (h *multiHTTP) gateway(w http.ResponseWriter, r *http.Request) {

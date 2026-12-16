@@ -46,6 +46,7 @@ func pruneHistory(ctx context.Context, connection *sql.DB, now time.Time) error 
 		func(ctx context.Context) (int64, error) { return q.PruneHourlyUsage(ctx, today-90*86400) },
 		// Local 90-day reports can begin on the preceding UTC date.
 		func(ctx context.Context) (int64, error) { return q.PruneMinuteStatistics(ctx, today-90*86400) },
+		func(ctx context.Context) (int64, error) { return pruneAccountUsage(ctx, connection, today-90*86400) },
 		func(ctx context.Context) (int64, error) { return q.PruneRequests(ctx, now.Add(-7*24*time.Hour).Unix()) },
 	}
 	for _, prune := range prunes {

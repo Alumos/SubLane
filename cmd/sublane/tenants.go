@@ -39,6 +39,7 @@ type tenantRuntime struct {
 	gateway  *gateway.Service
 	active   int
 	lastUsed time.Time
+	evicted  bool
 }
 
 func (r *tenantRegistry) Capacity(ctx context.Context, id int64) ([]capacity.Pool, error) {
@@ -183,7 +184,34 @@ func (r *tenantRegistry) release(runtime *tenantRuntime) {
 	r.mu.Lock()
 	runtime.active--
 	runtime.lastUsed = r.clock()
+	shouldClose := runtime.evicted && runtime.active == 0
 	r.mu.Unlock()
+	if shouldClose {
+		runtime.gateway.Close()
+	}
+}
+
+// Evict retires a deleted workspace's runtime cache and unloads any managed proxy nodes it owned.
+func (r *tenantRegistry) Evict(ctx context.Context, id int64, proxyIDs []string) {
+	r.mu.Lock()
+	runtime := r.runtimes[id]
+	var closeNow *tenantRuntime
+	if runtime != nil {
+		delete(r.runtimes, id)
+		runtime.evicted = true
+		if runtime.active == 0 {
+			closeNow = runtime
+		}
+	}
+	r.mu.Unlock()
+	if closeNow != nil {
+		closeNow.gateway.Close()
+	}
+	if r.mihomo != nil {
+		for _, pid := range proxyIDs {
+			r.mihomo.RemoveNode(ctx, pid)
+		}
+	}
 }
 
 func (r *tenantRegistry) Start() {

@@ -11,6 +11,7 @@ import (
 
 	"github.com/murongg/SubLane/internal/accounts"
 	"github.com/murongg/SubLane/internal/groups"
+	"github.com/murongg/SubLane/internal/pricing"
 	"github.com/murongg/SubLane/internal/storage/db"
 	"github.com/murongg/SubLane/internal/upstream"
 )
@@ -24,13 +25,14 @@ var ErrModelUnavailable = errors.New("model_not_available")
 
 type CatalogSnapshot struct {
 	accounts.Catalog
-	Known             bool  `json:"known"`
-	Stale             bool  `json:"stale"`
-	Usable            bool  `json:"usable"`
-	Refreshing        bool  `json:"refreshing"`
-	RefreshFailed     bool  `json:"refresh_failed"`
-	ServerTime        int64 `json:"server_time"`
-	RetryAfterSeconds int64 `json:"retry_after_seconds"`
+	Prices            map[string]pricing.Price `json:"prices,omitempty"`
+	Known             bool                     `json:"known"`
+	Stale             bool                     `json:"stale"`
+	Usable            bool                     `json:"usable"`
+	Refreshing        bool                     `json:"refreshing"`
+	RefreshFailed     bool                     `json:"refresh_failed"`
+	ServerTime        int64                    `json:"server_time"`
+	RetryAfterSeconds int64                    `json:"retry_after_seconds"`
 	err               error
 	sourceChanged     bool
 }
@@ -170,6 +172,7 @@ func (s *Service) AccountCatalog(ctx context.Context, id string, force bool) (Ca
 	state = c.state(saved, e, s.provider.CatalogSource(account.Provider))
 	c.mu.Unlock()
 	if !force || flight == nil {
+		state.Prices = s.resolveCatalogPrices(state.Models, state.HiddenModels)
 		return state, nil
 	}
 	select {
@@ -194,7 +197,9 @@ func (s *Service) AccountCatalog(ctx context.Context, id string, force bool) (Ca
 	if err != nil {
 		return CatalogSnapshot{}, err
 	}
-	return c.state(saved, c.entries[id], s.provider.CatalogSource(account.Provider)), nil
+	snap := c.state(saved, c.entries[id], s.provider.CatalogSource(account.Provider))
+	snap.Prices = s.resolveCatalogPrices(snap.Models, snap.HiddenModels)
+	return snap, nil
 }
 
 func (s *Service) fetchCatalog(id string, e *catalogEntry, release func()) {
@@ -266,6 +271,7 @@ func (s *Service) waitCatalog(ctx context.Context, id string) (CatalogSnapshot, 
 type GroupCatalog struct {
 	Models       []upstream.Model                      `json:"models"`
 	Capabilities map[string]accounts.ModelCapabilities `json:"capabilities,omitempty"`
+	Prices       map[string]pricing.Price              `json:"prices,omitempty"`
 	// Keep hidden capabilities separate from client discovery and model-picker choices.
 	HiddenModels    []string `json:"hidden_models,omitempty"`
 	KnownAccounts   int      `json:"known_accounts"`
@@ -440,7 +446,33 @@ func (s *Service) groupCatalog(ctx context.Context, userID, groupID int64, wait,
 	}
 	sort.Strings(result.HiddenModels)
 	sort.Slice(result.Models, func(i, j int) bool { return result.Models[i].ID < result.Models[j].ID })
+	ids := make([]string, 0, len(result.Models))
+	for _, m := range result.Models {
+		ids = append(ids, m.ID)
+	}
+	result.Prices = s.resolveCatalogPrices(ids, result.HiddenModels)
 	return result, nil
+}
+
+func (s *Service) resolveCatalogPrices(models, hidden []string) map[string]pricing.Price {
+	if s == nil || s.pricing == nil || (len(models) == 0 && len(hidden) == 0) {
+		return nil
+	}
+	out := make(map[string]pricing.Price)
+	for _, list := range [][]string{models, hidden} {
+		for _, id := range list {
+			if _, exists := out[id]; exists {
+				continue
+			}
+			if price, ok := s.pricing.Lookup(id); ok {
+				out[id] = price
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func (s *Service) catalogSupport(ctx context.Context, q *db.Queries, id, model, provider string) (bool, bool, error) {

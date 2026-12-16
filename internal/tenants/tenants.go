@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 	"unicode"
@@ -15,11 +16,13 @@ import (
 )
 
 var (
-	ErrForbidden      = errors.New("tenant_forbidden")
-	ErrInput          = errors.New("tenant_invalid_input")
-	ErrNotFound       = errors.New("tenant_member_not_found")
-	ErrAlreadyMember  = errors.New("tenant_member_exists")
-	ErrWorkspaceLimit = errors.New("workspace_limit_reached")
+	ErrForbidden         = errors.New("tenant_forbidden")
+	ErrInput             = errors.New("tenant_invalid_input")
+	ErrNotFound          = errors.New("tenant_member_not_found")
+	ErrAlreadyMember     = errors.New("tenant_member_exists")
+	ErrWorkspaceLimit    = errors.New("workspace_limit_reached")
+	ErrWorkspaceNotFound = errors.New("workspace_not_found")
+	ErrDefaultWorkspace  = errors.New("default_workspace_protected")
 )
 
 const MaxOwnedWorkspaces = 10
@@ -33,9 +36,12 @@ const (
 )
 
 type Tenant struct {
-	ID     int64  `json:"id"`
-	Name   string `json:"name"`
-	Status string `json:"status"`
+	ID        int64  `json:"id"`
+	Name      string `json:"name"`
+	Status    string `json:"status"`
+	Role      Role   `json:"role,omitempty"`
+	CanManage bool   `json:"can_manage"`
+	CanDelete bool   `json:"can_delete"`
 }
 
 type Member struct {
@@ -171,7 +177,7 @@ func AddNewMember(ctx context.Context, tx *sql.Tx, tenantID, userID, now int64) 
 }
 
 func (s *Service) List(ctx context.Context, userID int64) ([]Tenant, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT t.id,t.name,t.status FROM tenants t
+	rows, err := s.db.QueryContext(ctx, `SELECT t.id,t.name,t.status,m.role,t.owner_user_id FROM tenants t
 		JOIN memberships m ON m.tenant_id=t.id JOIN users u ON u.id=m.user_id
 		WHERE m.user_id=? AND m.enabled=1 AND u.enabled=1 ORDER BY t.id`, userID)
 	if err != nil {
@@ -181,9 +187,14 @@ func (s *Service) List(ctx context.Context, userID int64) ([]Tenant, error) {
 	result := []Tenant{}
 	for rows.Next() {
 		var tenant Tenant
-		if err := rows.Scan(&tenant.ID, &tenant.Name, &tenant.Status); err != nil {
+		var role string
+		var ownerID int64
+		if err := rows.Scan(&tenant.ID, &tenant.Name, &tenant.Status, &role, &ownerID); err != nil {
 			return nil, err
 		}
+		tenant.Role = Role(role)
+		tenant.CanManage = tenant.Status == "active" && (tenant.Role == RoleOwner || tenant.Role == RoleAdmin)
+		tenant.CanDelete = tenant.ID != 1 && ownerID == userID
 		result = append(result, tenant)
 	}
 	return result, rows.Err()
@@ -232,7 +243,148 @@ func (s *Service) Create(ctx context.Context, ownerUserID int64, name string) (T
 	if err := tx.Commit(); err != nil {
 		return Tenant{}, err
 	}
-	return Tenant{ID: id, Name: name, Status: "active"}, nil
+	return Tenant{ID: id, Name: name, Status: "active", Role: RoleOwner, CanManage: true, CanDelete: id != 1}, nil
+}
+
+// Rename updates a workspace's display name. Only active owners and admins of the workspace may rename it.
+func (s *Service) Rename(ctx context.Context, actorID, tenantID int64, name string) (Tenant, error) {
+	if tenantID <= 0 {
+		return Tenant{}, ErrInput
+	}
+	var err error
+	name, err = NormalizeName(name)
+	if err != nil {
+		return Tenant{}, err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Tenant{}, err
+	}
+	defer tx.Rollback()
+	var status string
+	var ownerID int64
+	if err := tx.QueryRowContext(ctx, "SELECT status,owner_user_id FROM tenants WHERE id=?", tenantID).Scan(&status, &ownerID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Tenant{}, ErrWorkspaceNotFound
+		}
+		return Tenant{}, err
+	}
+	if status != "active" {
+		return Tenant{}, ErrForbidden
+	}
+	var role string
+	err = tx.QueryRowContext(ctx, `SELECT m.role FROM memberships m
+		JOIN users u ON u.id=m.user_id
+		WHERE m.tenant_id=? AND m.user_id=? AND m.enabled=1 AND u.enabled=1`, tenantID, actorID).Scan(&role)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Tenant{}, ErrForbidden
+	}
+	if err != nil {
+		return Tenant{}, err
+	}
+	if Role(role) != RoleOwner && Role(role) != RoleAdmin {
+		return Tenant{}, ErrForbidden
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE tenants SET name=? WHERE id=?", name, tenantID); err != nil {
+		return Tenant{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Tenant{}, err
+	}
+	return Tenant{
+		ID:        tenantID,
+		Name:      name,
+		Status:    status,
+		Role:      Role(role),
+		CanManage: true,
+		CanDelete: tenantID != 1 && ownerID == actorID,
+	}, nil
+}
+
+// Delete permanently removes a non-default workspace and all tenant-scoped data inside one transaction.
+// Only the workspace owner may delete it; workspace 1 (the instance default) is always protected.
+// Returns the IDs of deleted proxies so callers can unload any runtime tunnels (e.g. meowx-core nodes).
+func (s *Service) Delete(ctx context.Context, actorID, tenantID int64) ([]string, error) {
+	if tenantID <= 0 {
+		return nil, ErrInput
+	}
+	if tenantID == 1 {
+		return nil, ErrDefaultWorkspace
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var ownerID int64
+	if err := tx.QueryRowContext(ctx, "SELECT owner_user_id FROM tenants WHERE id=?", tenantID).Scan(&ownerID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrWorkspaceNotFound
+		}
+		return nil, err
+	}
+	var actorEnabled bool
+	if err := tx.QueryRowContext(ctx, "SELECT enabled FROM users WHERE id=?", actorID).Scan(&actorEnabled); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrForbidden
+		}
+		return nil, err
+	}
+	if !actorEnabled || ownerID != actorID {
+		return nil, ErrForbidden
+	}
+	proxyIDs := []string{}
+	rows, err := tx.QueryContext(ctx, "SELECT id FROM proxies WHERE tenant_id=?", tenantID)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var pid string
+		if err := rows.Scan(&pid); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		proxyIDs = append(proxyIDs, pid)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	cleanup := []struct {
+		query string
+		args  []any
+	}{
+		{"DELETE FROM allocation_entries WHERE scheme_id IN (SELECT id FROM allocation_schemes WHERE group_id IN (SELECT id FROM account_groups WHERE tenant_id=?))", []any{tenantID}},
+		{"DELETE FROM allocation_keys WHERE scheme_id IN (SELECT id FROM allocation_schemes WHERE group_id IN (SELECT id FROM account_groups WHERE tenant_id=?)) OR key_id IN (SELECT id FROM api_keys WHERE group_id IN (SELECT id FROM account_groups WHERE tenant_id=?))", []any{tenantID, tenantID}},
+		{"DELETE FROM allocation_revisions WHERE scheme_id IN (SELECT id FROM allocation_schemes WHERE group_id IN (SELECT id FROM account_groups WHERE tenant_id=?))", []any{tenantID}},
+		{"DELETE FROM allocation_schemes WHERE group_id IN (SELECT id FROM account_groups WHERE tenant_id=?)", []any{tenantID}},
+		{"DELETE FROM usage_daily WHERE group_id IN (SELECT id FROM account_groups WHERE tenant_id=?)", []any{tenantID}},
+		{"DELETE FROM usage_minutes WHERE tenant_id=?", []any{tenantID}},
+		{"DELETE FROM usage_hourly WHERE tenant_id=?", []any{tenantID}},
+		{"DELETE FROM request_records WHERE group_id IN (SELECT id FROM account_groups WHERE tenant_id=?)", []any{tenantID}},
+		{"DELETE FROM api_keys WHERE group_id IN (SELECT id FROM account_groups WHERE tenant_id=?)", []any{tenantID}},
+		{"DELETE FROM account_groups WHERE tenant_id=?", []any{tenantID}},
+		{"DELETE FROM accounts WHERE tenant_id=?", []any{tenantID}},
+		{"DELETE FROM proxies WHERE tenant_id=?", []any{tenantID}},
+		{"DELETE FROM audit_events WHERE tenant_id=?", []any{tenantID}},
+		{"DELETE FROM settings WHERE key IN (?,?)", []any{
+			fmt.Sprintf("claude.antiban.tenant.%d", tenantID),
+			fmt.Sprintf("proxy.ai_exits.tenant.%d", tenantID),
+		}},
+		{"DELETE FROM tenants WHERE id=?", []any{tenantID}},
+	}
+	for _, step := range cleanup {
+		if _, err := tx.ExecContext(ctx, step.query, step.args...); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return proxyIDs, nil
 }
 
 func NormalizeName(name string) (string, error) {

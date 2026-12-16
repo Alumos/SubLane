@@ -6,6 +6,7 @@ import { request } from './request'
 const rate = z.number().int().nonnegative().max(1_000_000_000_000)
 const catalogSchema = z.object({
   unit: z.literal('micro_usd_per_million_tokens'),
+  updated_at: z.number().int().nonnegative().optional().default(0),
   prices: z.array(
     z.object({
       model: z.string().min(1),
@@ -17,6 +18,8 @@ const catalogSchema = z.object({
   ),
 })
 
+export type PricingCatalog = z.infer<typeof catalogSchema>
+
 export function pricingOptions(client: QueryClient) {
   const userID = client.getQueryData<AuthState>(authKey)?.user?.id ?? 0
   return queryOptions({
@@ -26,4 +29,24 @@ export function pricingOptions(client: QueryClient) {
       userID > 0 &&
       client.getQueryData<AuthState>(authKey)?.user?.id === userID,
   })
+}
+
+export function syncPricing() {
+  return request('/api/pricing/refresh', catalogSchema, {
+    method: 'POST',
+    body: '{}',
+  })
+}
+
+export function formatMicroUSD(microUSD: number, locale = 'en') {
+  const usd = microUSD / 1_000_000
+  const maxDecimals = usd > 0 && usd < 0.01 ? 6 : usd < 1 ? 4 : 2
+  const minDecimals = usd === 0 || usd >= 0.01 ? 2 : 2
+  return new Intl.NumberFormat(locale, {
+    style: 'currency',
+    currency: 'USD',
+    currencyDisplay: 'narrowSymbol',
+    minimumFractionDigits: minDecimals,
+    maximumFractionDigits: maxDecimals,
+  }).format(usd)
 }
