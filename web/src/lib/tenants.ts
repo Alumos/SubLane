@@ -6,7 +6,12 @@ const tenantSchema = z.object({
   id: z.number().int().positive(),
   name: z.string().min(1).max(64),
   status: z.enum(['active', 'suspended']),
+  role: z.enum(['owner', 'admin', 'member']).optional(),
+  can_manage: z.boolean().optional().default(false),
+  can_delete: z.boolean().optional().default(false),
 })
+
+export type Tenant = z.infer<typeof tenantSchema>
 
 export const tenantsOptions = queryOptions({
   queryKey: ['tenants'],
@@ -26,5 +31,18 @@ export function createWorkspace(input: { name: string }) {
   return request('/api/workspaces', tenantSchema, {
     method: 'POST',
     body: JSON.stringify(input),
+  })
+}
+
+export function renameWorkspace(id: number, input: { name: string }) {
+  return request(`/api/workspaces/${id}`, tenantSchema, {
+    method: 'PATCH',
+    body: JSON.stringify(input),
+  })
+}
+
+export function deleteWorkspace(id: number) {
+  return request(`/api/workspaces/${id}`, z.undefined(), {
+    method: 'DELETE',
   })
 }

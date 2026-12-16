@@ -222,7 +222,7 @@ func run() error {
 	notifications.SetCapacityObserver(registry.Capacity)
 	notifications.SetAllowanceObserver(registry.AllowanceAlerts)
 	notifications.Start(ctx)
-	return serve(ctx, logger, cfg.Addr, server.WithMetrics(server.NewMulti(db, authentication, tenancy, cfg.PublicURL, registry.Handler), cfg.MetricsToken, telemetry, registry.Pressure))
+	return serve(ctx, logger, cfg.Addr, server.WithMetrics(server.NewMulti(db, authentication, tenancy, cfg.PublicURL, registry.Handler, server.WithTenantDeleted(registry.Evict)), cfg.MetricsToken, telemetry, registry.Pressure))
 }
 
 func serve(ctx context.Context, logger *slog.Logger, addr string, handler http.Handler) error {

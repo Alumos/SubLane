@@ -341,6 +341,9 @@ func (s *Service) persistObservation(ctx context.Context, e *observation) error 
 	if err := recordStatistics(ctx, q, record); err != nil {
 		return err
 	}
+	if err := recordAccountStatistics(ctx, tx, record); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 func classify(ctx context.Context, err error) (outcome, code, penalty string) {

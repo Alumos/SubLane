@@ -1,10 +1,28 @@
-import { useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
-import { Building2, Check, ChevronsUpDown, Plus, RotateCw } from 'lucide-react'
+import { useState, type FormEvent } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  Building2,
+  Check,
+  ChevronsUpDown,
+  Pencil,
+  Plus,
+  RotateCw,
+  Trash2,
+} from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { tenantsOptions } from '@/lib/tenants'
+import { deleteWorkspace, renameWorkspace, tenantsOptions } from '@/lib/tenants'
 import { selectedWorkspace, selectWorkspace } from '@/lib/workspace'
 import { WorkspaceCreate } from './WorkspaceCreate'
+import { Button } from './ui/Button'
+import { Input } from './ui/Input'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from './ui/Dialog'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -14,12 +32,68 @@ import {
   DropdownMenuTrigger,
 } from './ui/DropdownMenu'
 
-export function WorkspaceSelect() {
+export function WorkspaceSelect({
+  onDeleted,
+}: { onDeleted?: () => void } = {}) {
   const { t } = useTranslation()
+  const client = useQueryClient()
   const query = useQuery(tenantsOptions)
   const [creating, setCreating] = useState(false)
+  const [renaming, setRenaming] = useState(false)
+  const [renameValue, setRenameValue] = useState('')
+  const [renameInvalid, setRenameInvalid] = useState(false)
+  const [deleting, setDeleting] = useState(false)
   const currentID = selectedWorkspace()
   const current = query.data?.tenants.find((tenant) => tenant.id === currentID)
+
+  const renameMutation = useMutation({
+    mutationFn: (name: string) => renameWorkspace(currentID, { name }),
+    onSuccess: async () => {
+      setRenaming(false)
+      await client.invalidateQueries({ queryKey: ['tenants'] })
+    },
+  })
+
+  const deleteMutation = useMutation({
+    mutationFn: () => deleteWorkspace(currentID),
+    onSuccess: async () => {
+      setDeleting(false)
+      const remaining = (query.data?.tenants ?? []).filter(
+        (tenant) => tenant.id !== currentID && tenant.status === 'active',
+      )
+      const fallback =
+        remaining.find((tenant) => tenant.id === 1) ?? remaining[0]
+      selectWorkspace(fallback ? fallback.id : 1)
+      await client.invalidateQueries({ queryKey: ['tenants'] })
+      if (onDeleted) {
+        onDeleted()
+      } else {
+        window.location.assign('/')
+      }
+    },
+  })
+
+  const openRename = () => {
+    setRenameValue(current?.name ?? '')
+    setRenameInvalid(false)
+    renameMutation.reset()
+    setRenaming(true)
+  }
+
+  const openDelete = () => {
+    deleteMutation.reset()
+    setDeleting(true)
+  }
+
+  const submitRename = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const trimmed = renameValue.trim()
+    const bad = !trimmed || [...trimmed].length > 64
+    setRenameInvalid(bad)
+    if (bad || renameMutation.isPending) return
+    renameMutation.mutate(trimmed)
+  }
+
   return (
     <div className="min-w-0 flex-1">
       <DropdownMenu modal={false}>
@@ -96,6 +170,21 @@ export function WorkspaceSelect() {
             ))
           )}
           <DropdownMenuSeparator />
+          {current?.can_manage && (
+            <DropdownMenuItem onSelect={openRename}>
+              <span className="min-w-0 flex-1">{t('workspaceRename')}</span>
+              <Pencil aria-hidden="true" className="size-4" />
+            </DropdownMenuItem>
+          )}
+          {current?.can_delete && (
+            <DropdownMenuItem
+              className="text-error focus:text-error"
+              onSelect={openDelete}
+            >
+              <span className="min-w-0 flex-1">{t('workspaceDelete')}</span>
+              <Trash2 aria-hidden="true" className="size-4" />
+            </DropdownMenuItem>
+          )}
           <DropdownMenuItem onSelect={() => setCreating(true)}>
             <span className="min-w-0 flex-1">{t('workspaceCreate')}</span>
             <Plus aria-hidden="true" className="size-4" />
@@ -103,6 +192,102 @@ export function WorkspaceSelect() {
         </DropdownMenuContent>
       </DropdownMenu>
       <WorkspaceCreate open={creating} onOpenChange={setCreating} />
+      <Dialog
+        open={renaming}
+        onOpenChange={(value) => {
+          if (!renameMutation.isPending) setRenaming(value)
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{t('workspaceRename')}</DialogTitle>
+            <DialogDescription>
+              {t('workspaceRenameDescription')}
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={submitRename} className="space-y-4" noValidate>
+            <div className="space-y-2">
+              <label
+                htmlFor="workspace-rename-input"
+                className="text-sm font-medium"
+              >
+                {t('workspaceName')}
+              </label>
+              <Input
+                id="workspace-rename-input"
+                value={renameValue}
+                onChange={(event) => setRenameValue(event.target.value)}
+                required
+                maxLength={64}
+                autoFocus
+                disabled={renameMutation.isPending}
+                aria-invalid={renameInvalid}
+              />
+              {renameInvalid && (
+                <p role="alert" className="text-sm text-error">
+                  {t('workspaceNameInvalid')}
+                </p>
+              )}
+            </div>
+            {renameMutation.isError && (
+              <p role="alert" className="text-sm text-error">
+                {t('workspaceRenameFailed')}
+              </p>
+            )}
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={renameMutation.isPending}
+                onClick={() => setRenaming(false)}
+              >
+                {t('cancel')}
+              </Button>
+              <Button type="submit" disabled={renameMutation.isPending}>
+                {t('workspaceSave')}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+      <Dialog
+        open={deleting}
+        onOpenChange={(value) => {
+          if (!deleteMutation.isPending) setDeleting(value)
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{t('workspaceDeleteTitle')}</DialogTitle>
+            <DialogDescription>
+              {t('workspaceDeleteDescription', { name: current?.name ?? '' })}
+            </DialogDescription>
+          </DialogHeader>
+          {deleteMutation.isError && (
+            <p role="alert" className="text-sm text-error">
+              {t('workspaceDeleteFailed')}
+            </p>
+          )}
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={deleteMutation.isPending}
+              onClick={() => setDeleting(false)}
+            >
+              {t('cancel')}
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={deleteMutation.isPending}
+              onClick={() => deleteMutation.mutate()}
+            >
+              {t('workspaceDeleteConfirm')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

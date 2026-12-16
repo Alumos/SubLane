@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { expect, it, vi } from 'vitest'
@@ -133,4 +133,106 @@ it('reports a failed workspace list instead of showing a single workspace', asyn
   expect((await screen.findByRole('alert')).textContent).toContain(
     'Could not load workspaces',
   )
+})
+
+it('renames and deletes a managed non-default workspace', async () => {
+  sessionStorage.setItem('sublane.workspace', '2')
+  const client = new QueryClient()
+  client.setQueryData(['auth'], {
+    initialized: true,
+    user: { id: 1, username: 'synthetic-owner', role: 'admin' },
+    workspace_count: 2,
+  })
+  const calls: Array<{ url: string; method?: string; body?: string }> = []
+  const fetchMock = vi
+    .fn()
+    .mockImplementation((url: string, init?: RequestInit) => {
+      calls.push({
+        url,
+        method: init?.method,
+        body: init?.body ? String(init.body) : undefined,
+      })
+      if (url === '/api/workspaces/2' && init?.method === 'PATCH') {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              id: 2,
+              name: 'Renamed Studio',
+              status: 'active',
+              role: 'owner',
+              can_manage: true,
+              can_delete: true,
+            }),
+          ),
+        )
+      }
+      if (url === '/api/workspaces/2' && init?.method === 'DELETE') {
+        return Promise.resolve(new Response(null, { status: 204 }))
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            tenants: [
+              {
+                id: 1,
+                name: 'Default workspace',
+                status: 'active',
+                role: 'owner',
+                can_manage: true,
+                can_delete: false,
+              },
+              {
+                id: 2,
+                name: 'Extra workspace',
+                status: 'active',
+                role: 'owner',
+                can_manage: true,
+                can_delete: true,
+              },
+            ],
+          }),
+        ),
+      )
+    })
+  const deleted = vi.fn()
+  vi.stubGlobal('fetch', fetchMock)
+  try {
+    render(
+      <QueryClientProvider client={client}>
+        <WorkspaceSelect onDeleted={deleted} />
+      </QueryClientProvider>,
+    )
+    const user = userEvent.setup()
+    await user.click(
+      await screen.findByRole('button', { name: 'Workspace: Extra workspace' }),
+    )
+    await user.click(screen.getByRole('menuitem', { name: 'Rename workspace' }))
+    const input = await screen.findByLabelText('Workspace name')
+    await user.clear(input)
+    await user.type(input, 'Renamed Studio')
+    await user.click(screen.getByRole('button', { name: 'Save workspace' }))
+    await waitFor(() =>
+      expect(
+        calls.some(
+          (c) =>
+            c.url === '/api/workspaces/2' &&
+            c.method === 'PATCH' &&
+            c.body === JSON.stringify({ name: 'Renamed Studio' }),
+        ),
+      ).toBe(true),
+    )
+
+    await user.click(screen.getByRole('button', { name: /Workspace:/ }))
+    await user.click(screen.getByRole('menuitem', { name: 'Delete workspace' }))
+    expect(
+      await screen.findByRole('dialog', { name: 'Delete this workspace?' }),
+    ).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: 'Delete permanently' }))
+    await waitFor(() => expect(deleted).toHaveBeenCalledTimes(1))
+    expect(
+      calls.some((c) => c.url === '/api/workspaces/2' && c.method === 'DELETE'),
+    ).toBe(true)
+  } finally {
+    sessionStorage.removeItem('sublane.workspace')
+  }
 })

@@ -16,19 +16,20 @@ import (
 )
 
 type Metrics struct {
-	Requests       int64 `json:"requests"`
-	Completed      int64 `json:"completed"`
-	Incomplete     int64 `json:"incomplete"`
-	Errors         int64 `json:"errors"`
-	Canceled       int64 `json:"canceled"`
-	Rejected       int64 `json:"rejected"`
-	DurationMs     int64 `json:"duration_ms"`
-	InputTokens    int64 `json:"input_tokens"`
-	OutputTokens   int64 `json:"output_tokens"`
-	CachedTokens   int64 `json:"cached_tokens"`
-	InputReported  int64 `json:"input_reported"`
-	OutputReported int64 `json:"output_reported"`
-	CachedReported int64 `json:"cached_reported"`
+	Requests              int64 `json:"requests"`
+	Completed             int64 `json:"completed"`
+	Incomplete            int64 `json:"incomplete"`
+	Errors                int64 `json:"errors"`
+	Canceled              int64 `json:"canceled"`
+	Rejected              int64 `json:"rejected"`
+	DurationMs            int64 `json:"duration_ms"`
+	InputTokens           int64 `json:"input_tokens"`
+	OutputTokens          int64 `json:"output_tokens"`
+	CachedTokens          int64 `json:"cached_tokens"`
+	InputReported         int64 `json:"input_reported"`
+	OutputReported        int64 `json:"output_reported"`
+	CachedReported        int64 `json:"cached_reported"`
+	EstimatedCostMicroUSD int64 `json:"estimated_cost_micro_usd"`
 }
 type Statistic struct {
 	ID   string `json:"id"`
@@ -45,6 +46,8 @@ type Statistics struct {
 	Members       []Statistic `json:"members"`
 	Models        []Statistic `json:"models"`
 	Groups        []Statistic `json:"groups"`
+	Keys          []Statistic `json:"keys"`
+	Accounts      []Statistic `json:"accounts"`
 	Activity      Activity    `json:"activity"`
 }
 
@@ -75,7 +78,7 @@ func (s *Service) statistics(ctx context.Context, userID, days, keyID int64) (St
 	for _, window := range windows {
 		legacy = legacy && window[0]%86400 == 0 && window[1]-window[0] == 86400
 	}
-	page := Statistics{TimeZone: location.String(), FromDay: windows[0][0], ToDay: windows[len(windows)-1][1], Days: []Statistic{}, Members: []Statistic{}, Models: []Statistic{}, Groups: []Statistic{}}
+	page := Statistics{TimeZone: location.String(), FromDay: windows[0][0], ToDay: windows[len(windows)-1][1], Days: []Statistic{}, Members: []Statistic{}, Models: []Statistic{}, Groups: []Statistic{}, Keys: []Statistic{}, Accounts: []Statistic{}}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return page, err
@@ -146,7 +149,21 @@ func (s *Service) statistics(ctx context.Context, userID, days, keyID int64) (St
 	if err != nil {
 		return page, err
 	}
-	page.Totals = Metrics(totals)
+	page.Totals = Metrics{
+		Requests:       totals.Requests,
+		Completed:      totals.Completed,
+		Incomplete:     totals.Incomplete,
+		Errors:         totals.Errors,
+		Canceled:       totals.Canceled,
+		Rejected:       totals.Rejected,
+		DurationMs:     totals.DurationMs,
+		InputTokens:    totals.InputTokens,
+		OutputTokens:   totals.OutputTokens,
+		CachedTokens:   totals.CachedTokens,
+		InputReported:  totals.InputReported,
+		OutputReported: totals.OutputReported,
+		CachedReported: totals.CachedReported,
+	}
 	list := func(dimension string, maxRows int64) ([]Statistic, error) {
 		var rows []db.ListStatisticsRow
 		var err error
@@ -217,6 +234,9 @@ func (s *Service) statistics(ctx context.Context, userID, days, keyID int64) (St
 		if page.Members, err = list("member", 20); err != nil {
 			return page, err
 		}
+	}
+	if err := s.enrichStatistics(ctx, tx, &page, legacy, from, windows, userID, keyID); err != nil {
+		return page, err
 	}
 	return page, tx.Commit()
 }

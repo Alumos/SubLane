@@ -145,3 +145,36 @@ it('retains the last prices and labels them when a reload fails', async () => {
     ),
   ).toBeTruthy()
 })
+
+it('syncs latest remote prices on demand via POST /api/pricing/refresh', async () => {
+  const fetch = vi
+    .fn()
+    .mockImplementation((url: string, init?: RequestInit) => {
+      if (url === '/api/auth/state')
+        return Promise.resolve(response(authenticated))
+      if (url === '/api/pricing') return Promise.resolve(response(catalog))
+      if (url === '/api/pricing/refresh' && init?.method === 'POST') {
+        return Promise.resolve(
+          response({
+            ...catalog,
+            updated_at: 1900000123,
+            prices: [{ ...price, model: 'synthetic-gamma' }],
+          }),
+        )
+      }
+      return Promise.reject(new Error('Unexpected request'))
+    })
+  vi.stubGlobal('fetch', fetch)
+  render(
+    <App
+      router={createAppRouter(
+        createMemoryHistory({ initialEntries: ['/pricing'] }),
+      )}
+    />,
+  )
+  await screen.findByText('synthetic-alpha')
+  await userEvent
+    .setup()
+    .click(screen.getByRole('button', { name: 'Sync latest prices' }))
+  await screen.findByText('synthetic-gamma')
+})

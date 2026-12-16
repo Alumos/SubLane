@@ -179,7 +179,9 @@ func New(o Options) http.Handler {
 			routeErrors(prices)
 			prices.Use(login.requireUser)
 			prices.NotFound(requireAdminRole(http.HandlerFunc(notFound)).ServeHTTP)
-			prices.Get("/", (&pricingHTTP{service: o.Pricing}).catalog)
+			handler := &pricingHTTP{service: o.Pricing}
+			prices.Get("/", handler.catalog)
+			prices.With(login.requireOrigin).Post("/refresh", handler.refresh)
 		})
 		api.Route("/connection", func(common chi.Router) {
 			routeErrors(common)

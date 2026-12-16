@@ -22,6 +22,7 @@ import { EditKey } from '@/components/EditKey'
 import { KeyGroup } from '@/components/KeyGroup'
 import { Status } from '@/components/Status'
 import { Button } from '@/components/ui/Button'
+import { formatMicroUSD } from '@/lib/pricing'
 import { formatInstanceDate, useTimeZone } from '@/lib/timezone'
 
 export function Keys() {
@@ -70,6 +71,11 @@ function KeyManager({ userID }: { userID: number }) {
     timeZone,
     dateStyle: 'medium',
   })
+  const compact = new Intl.NumberFormat('en-US', {
+    notation: 'compact',
+    maximumFractionDigits: 1,
+  })
+  const counts = new Intl.NumberFormat(i18n.resolvedLanguage ?? 'en')
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
@@ -186,6 +192,9 @@ function KeyManager({ userID }: { userID: number }) {
                   {t('memberStatus')}
                 </th>
                 <th scope="col" className="px-5 py-3 font-medium">
+                  {t('keyEquivalentSpend')}
+                </th>
+                <th scope="col" className="px-5 py-3 font-medium">
                   {t('keyLastUsed')}
                 </th>
                 <th scope="col" className="px-5 py-3 text-right font-medium">
@@ -289,6 +298,34 @@ function KeyManager({ userID }: { userID: number }) {
                             date: dates.format(key.expires_at * 1000),
                           })}
                     </p>
+                  </td>
+                  <td className="whitespace-nowrap px-5 py-4 tabular-nums">
+                    <p
+                      className="font-medium"
+                      title={
+                        (key.usage_requests ?? 0) > 0
+                          ? `${counts.format(key.usage_input_tokens ?? 0)} / ${counts.format(key.usage_output_tokens ?? 0)}`
+                          : undefined
+                      }
+                    >
+                      {formatMicroUSD(
+                        key.estimated_cost_micro_usd ?? 0,
+                        i18n.resolvedLanguage ?? 'en',
+                      )}
+                    </p>
+                    {(key.usage_requests ?? 0) > 0 && (
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        {t('keyUsageSummary', {
+                          requests: counts.format(key.usage_requests ?? 0),
+                          tokens: `${compact.format(key.usage_input_tokens ?? 0)} / ${compact.format(key.usage_output_tokens ?? 0)}`,
+                        })}
+                      </p>
+                    )}
+                    {key.usage_has_unpriced && (
+                      <p className="mt-0.5 text-xs text-warning">
+                        {t('keyUsagePartialPrice')}
+                      </p>
+                    )}
                   </td>
                   <td className="whitespace-nowrap px-5 py-4 text-muted-foreground">
                     {key.last_used_at === null

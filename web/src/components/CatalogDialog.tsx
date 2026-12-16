@@ -6,6 +6,7 @@ import {
   catalogOptions,
   checkModel,
   refreshCatalog,
+  type CatalogModelPrice,
   type CatalogTarget,
   type ModelCheck,
   type ModelCapabilities,
@@ -307,6 +308,7 @@ function CatalogContent({
                       )}
                       <CapabilityDetails
                         capabilities={data?.capabilities[model]}
+                        price={data?.prices?.[model]}
                       />
                     </li>
                   )
@@ -351,8 +353,10 @@ function CatalogContent({
 
 function CapabilityDetails({
   capabilities,
+  price,
 }: {
   capabilities?: ModelCapabilities
+  price?: CatalogModelPrice
 }) {
   const { t, i18n } = useTranslation()
   const unknown = t('catalogUnknown')
@@ -364,7 +368,17 @@ function CapabilityDetails({
     value === undefined
       ? unknown
       : t(value ? 'catalogSupported' : 'catalogUnsupported')
-  const details = [
+  const dollars = new Intl.NumberFormat(i18n.resolvedLanguage ?? 'en', {
+    style: 'currency',
+    currency: 'USD',
+    currencyDisplay: 'narrowSymbol',
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 6,
+  })
+  const rateText = price
+    ? `${dollars.format(price.input / 1_000_000)} / ${dollars.format(price.output / 1_000_000)}`
+    : null
+  const details: [string, string][] = [
     [t('catalogContextWindow'), tokens(capabilities?.context_window)],
     [t('catalogMaxOutput'), tokens(capabilities?.max_output_tokens)],
     [
@@ -375,6 +389,9 @@ function CapabilityDetails({
     ],
     [t('catalogImages'), support(capabilities?.supports_images)],
     [t('catalogTools'), support(capabilities?.supports_tools)],
+    ...(rateText
+      ? ([[t('catalogModelRate'), rateText]] as [string, string][])
+      : []),
   ]
   return (
     <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 font-sans text-xs sm:grid-cols-3">

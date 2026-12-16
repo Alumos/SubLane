@@ -50,13 +50,16 @@ type Config struct {
 }
 
 type Service struct {
-	mu        sync.RWMutex
-	prices    map[string]Price
-	config    Config
-	client    *http.Client
-	stop      context.CancelFunc
-	done      chan struct{}
-	cacheHash string
+	mu          sync.RWMutex
+	refreshMu   sync.Mutex
+	prices      map[string]Price
+	config      Config
+	client      *http.Client
+	stop        context.CancelFunc
+	done        chan struct{}
+	cacheHash   string
+	updatedAt   int64
+	lastRefresh time.Time
 }
 
 func New(cfg Config) (*Service, error) {
@@ -67,7 +70,7 @@ func New(cfg Config) (*Service, error) {
 		}
 	}
 	if cfg.Interval <= 0 {
-		cfg.Interval = 6 * time.Hour
+		cfg.Interval = time.Hour
 	}
 	if cfg.HTTPClient == nil {
 		cfg.HTTPClient = &http.Client{Timeout: 30 * time.Second}
@@ -79,6 +82,9 @@ func New(cfg Config) (*Service, error) {
 			cacheRaw = raw
 			if parsed, e := parsePrices(raw, "cache"); e == nil {
 				s.prices = parsed
+				if info, statErr := os.Stat(cfg.CachePath); statErr == nil {
+					s.updatedAt = info.ModTime().Unix()
+				}
 			}
 		}
 	}
@@ -240,6 +246,40 @@ func (s *Service) List() []ModelPrice {
 	return prices
 }
 
+// UpdatedAt returns the Unix timestamp of the last successful catalog load or remote sync.
+func (s *Service) UpdatedAt() int64 {
+	if s == nil {
+		return 0
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.updatedAt
+}
+
+// RefreshNow triggers an immediate serialized sync against the remote price catalog, with a short
+// cooldown to prevent accidental thundering herds when multiple tabs click sync simultaneously.
+func (s *Service) RefreshNow(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	s.refreshMu.Lock()
+	defer s.refreshMu.Unlock()
+	s.mu.RLock()
+	hasPrices := len(s.prices) > 0
+	recent := !s.lastRefresh.IsZero() && time.Since(s.lastRefresh) < 10*time.Second
+	s.mu.RUnlock()
+	if hasPrices && recent {
+		return nil
+	}
+	err := s.Refresh(ctx)
+	if err == nil {
+		s.mu.Lock()
+		s.lastRefresh = time.Now()
+		s.mu.Unlock()
+	}
+	return err
+}
+
 func (s *Service) Refresh(ctx context.Context) error {
 	if s.config.URL == "" {
 		return nil
@@ -258,6 +298,9 @@ func (s *Service) Refresh(ctx context.Context) error {
 		unchanged := hash == s.cacheHash && len(s.prices) > 0
 		s.mu.RUnlock()
 		if unchanged {
+			s.mu.Lock()
+			s.updatedAt = time.Now().Unix()
+			s.mu.Unlock()
 			return nil
 		}
 	}
@@ -298,7 +341,7 @@ func (s *Service) Refresh(ctx context.Context) error {
 		}
 	}
 	s.mu.Lock()
-	s.prices, s.cacheHash = parsed, hash
+	s.prices, s.cacheHash, s.updatedAt = parsed, hash, time.Now().Unix()
 	s.mu.Unlock()
 	return nil
 }

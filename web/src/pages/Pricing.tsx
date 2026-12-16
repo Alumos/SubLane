@@ -2,10 +2,11 @@ import { Pagination } from '@/components/Pagination'
 import { TableViewport } from '@/components/TableViewport'
 import { useTablePagination } from '@/lib/pagination'
 import { useState } from 'react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { LoaderCircle, RefreshCw, Search } from 'lucide-react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { CloudDownload, LoaderCircle, RefreshCw, Search } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { pricingOptions } from '@/lib/pricing'
+import { pricingOptions, syncPricing } from '@/lib/pricing'
+import { formatInstanceDate, useTimeZone } from '@/lib/timezone'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 
@@ -18,8 +19,22 @@ const sourceLabels = {
 
 export function Pricing() {
   const { t, i18n } = useTranslation()
+  const timeZone = useTimeZone()
   const client = useQueryClient()
-  const query = useQuery(pricingOptions(client))
+  const options = pricingOptions(client)
+  const query = useQuery(options)
+  const sync = useMutation({
+    mutationFn: syncPricing,
+    onSuccess: async (fresh) => {
+      client.setQueryData(options.queryKey, fresh)
+      await Promise.all([
+        client.invalidateQueries({ queryKey: ['keys'] }),
+        client.invalidateQueries({ queryKey: ['statistics'] }),
+        client.invalidateQueries({ queryKey: ['requests'] }),
+        client.invalidateQueries({ queryKey: ['model-catalog'] }),
+      ])
+    },
+  })
   const [search, setSearch] = useState('')
   const {
     page: requestedPage,
@@ -53,23 +68,52 @@ export function Pricing() {
     <div className="flex min-h-0 flex-1 flex-col gap-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <h1 className="page-title">{t('modelPrices')}</h1>
-        <Button
-          variant="outline"
-          disabled={query.isFetching}
-          onClick={() => query.refetch()}
-        >
-          <RefreshCw
-            aria-hidden="true"
-            className={
-              query.isFetching ? 'motion-safe:animate-spin' : undefined
-            }
-          />
-          {t('refresh')}
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="outline"
+            disabled={sync.isPending || query.isFetching}
+            onClick={() => sync.mutate()}
+          >
+            <CloudDownload
+              aria-hidden="true"
+              className={
+                sync.isPending ? 'motion-safe:animate-pulse' : undefined
+              }
+            />
+            {t(sync.isPending ? 'pricingSyncing' : 'pricingSyncNow')}
+          </Button>
+          <Button
+            variant="outline"
+            disabled={query.isFetching || sync.isPending}
+            onClick={() => query.refetch()}
+          >
+            <RefreshCw
+              aria-hidden="true"
+              className={
+                query.isFetching ? 'motion-safe:animate-spin' : undefined
+              }
+            />
+            {t('refresh')}
+          </Button>
+        </div>
       </div>
-      <p className="max-w-3xl text-sm leading-6 text-muted-foreground">
-        {t('pricingDescription')}
-      </p>
+      <div className="space-y-1">
+        <p className="max-w-3xl text-sm leading-6 text-muted-foreground">
+          {t('pricingDescription')}
+        </p>
+        {Boolean(query.data?.updated_at) && (
+          <p className="text-xs text-muted-foreground">
+            {t('pricingLastSynced', {
+              time: formatInstanceDate(
+                query.data!.updated_at * 1000,
+                i18n.resolvedLanguage ?? 'en',
+                timeZone,
+                { dateStyle: 'short', timeStyle: 'short' },
+              ),
+            })}
+          </p>
+        )}
+      </div>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="relative w-full sm:max-w-sm">
           <Search
@@ -90,6 +134,11 @@ export function Pricing() {
         </div>
         <p className="text-sm text-muted-foreground">{t('pricingUnit')}</p>
       </div>
+      {sync.isError && (
+        <p role="alert" className="text-sm text-warning">
+          {t('pricingSyncFailed')}
+        </p>
+      )}
       {query.isError && (
         <p role="alert" className="text-sm text-warning">
           {t(query.data ? 'pricingReloadFailed' : 'pricingLoadFailed')}
