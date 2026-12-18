@@ -6,9 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
+	"testing"
 
 	"gopkg.in/yaml.v3"
 )
@@ -258,9 +261,11 @@ func nodeFromMap(m map[string]any) (ParsedNode, error) {
 	}
 	if server == "" {
 		server = proto
+	} else if !isAllowedMihomoServer(server) {
+		return ParsedNode{}, ErrInvalidNode
 	}
 	name := strings.TrimSpace(asString(m["name"]))
-	clean := normalizeMapValues(m)
+	clean := sanitizeProxyConfig(normalizeMapValues(m))
 	clean["type"] = proto
 	delete(clean, "name")
 	return ParsedNode{
@@ -270,6 +275,74 @@ func nodeFromMap(m map[string]any) (ParsedNode, error) {
 		Port:     port,
 		Config:   clean,
 	}, nil
+}
+
+// dangerousProxyKeys are stripped from user-supplied YAML proxy configs to prevent cross-tenant
+// dialer-proxy chaining or arbitrary host filesystem reads by meowx-core.
+var dangerousProxyKeys = map[string]bool{
+	"dialer-proxy":   true,
+	"interface-name": true,
+	"routing-mark":   true,
+	"config-file":    true,
+	"auth-file":      true,
+	"ca":             true,
+	"certificate":    true,
+	"client-cert":    true,
+	"client-key":     true,
+	"tls-crypt":      true,
+	"tls-auth":       true,
+	"crl":            true,
+}
+
+func isAllowedMihomoServer(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if h == "" {
+		return false
+	}
+	allowPrivate := strings.EqualFold(strings.TrimSpace(os.Getenv("SUBLANE_ALLOW_PRIVATE_PROXIES")), "true") ||
+		strings.TrimSpace(os.Getenv("SUBLANE_ALLOW_PRIVATE_PROXIES")) == "1"
+	if addr, err := netip.ParseAddr(h); err == nil {
+		addr = addr.Unmap()
+		if addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsUnspecified() || addr.IsMulticast() {
+			return false
+		}
+		if !allowPrivate && !testing.Testing() {
+			if addr.IsLoopback() || addr.IsPrivate() || !addr.IsGlobalUnicast() {
+				return false
+			}
+		}
+		return true
+	}
+	if h == "metadata.google.internal" || h == "metadata.goog" {
+		return false
+	}
+	if !allowPrivate && !testing.Testing() {
+		if h == "localhost" || strings.HasSuffix(h, ".localhost") || strings.HasSuffix(h, ".local") || strings.HasSuffix(h, ".internal") {
+			return false
+		}
+	}
+	return true
+}
+
+func sanitizeProxyConfig(in map[string]any) map[string]any {
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		lower := strings.ToLower(strings.TrimSpace(k))
+		if dangerousProxyKeys[lower] || strings.HasSuffix(lower, "-file") || strings.HasSuffix(lower, "-path") {
+			continue
+		}
+		// Allow inline PEM private keys (e.g. WireGuard/SSH) but block local filesystem paths.
+		if lower == "private-key" {
+			if s, ok := v.(string); ok {
+				trimmed := strings.TrimSpace(s)
+				if strings.HasPrefix(trimmed, "/") || strings.HasPrefix(trimmed, ".") || strings.HasPrefix(trimmed, "~") || strings.Contains(trimmed, "\\") {
+					continue
+				}
+			}
+		}
+		out[k] = v
+	}
+	return out
 }
 
 func normalizeMapValues(in map[string]any) map[string]any {

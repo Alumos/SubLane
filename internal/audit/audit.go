@@ -169,14 +169,24 @@ func (s *Service) List(ctx context.Context, f Filter) (Page, error) {
 	default:
 		return page, ErrInput
 	}
-	tx, err := s.connection.BeginTx(ctx, nil)
-	if err != nil {
+	oldest := time.Now().Add(-90 * 24 * time.Hour).Unix()
+	var hasExpired bool
+	if err := s.connection.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM audit_events WHERE tenant_id=? AND created_at<?)", s.tenantID, oldest).Scan(&hasExpired); err != nil {
 		return page, err
 	}
-	defer tx.Rollback()
-	q := s.queries.WithTx(tx)
-	if err := q.PruneAuditEvents(ctx, db.PruneAuditEventsParams{ScopeTenantID: s.tenantID, Oldest: time.Now().Add(-90 * 24 * time.Hour).Unix()}); err != nil {
-		return page, err
+	q := s.queries
+	var tx *sql.Tx
+	if hasExpired {
+		var err error
+		tx, err = s.connection.BeginTx(ctx, nil)
+		if err != nil {
+			return page, err
+		}
+		defer tx.Rollback()
+		q = s.queries.WithTx(tx)
+		if err := q.PruneAuditEvents(ctx, db.PruneAuditEventsParams{ScopeTenantID: s.tenantID, Oldest: oldest}); err != nil {
+			return page, err
+		}
 	}
 	total, err := q.CountAuditEvents(ctx, db.CountAuditEventsParams{TenantID: s.tenantID, Resource: f.Resource, Outcome: f.Outcome})
 	if err != nil {
@@ -194,5 +204,8 @@ func (s *Service) List(ctx context.Context, f Filter) (Page, error) {
 		page.Events = page.Events[:page.PageSize]
 		page.NextCursor = page.Events[len(page.Events)-1].ID
 	}
-	return page, tx.Commit()
+	if tx != nil {
+		return page, tx.Commit()
+	}
+	return page, nil
 }

@@ -130,6 +130,8 @@ func (a *accounting) member(ctx context.Context, member Share, config Config, wi
 	}, nil
 }
 
+const maxOutstandingPendingRequests = 16
+
 func Check(ctx context.Context, q *db.Queries, scheme, user, group int64, account, model string, now int64, location *time.Location) (Revision, error) {
 	rev, err := Authorize(ctx, q, scheme, user, group, now)
 	if err != nil {
@@ -154,6 +156,9 @@ func Check(ctx context.Context, q *db.Queries, scheme, user, group int64, accoun
 			}
 			if !state.unlimited && state.used >= state.limit {
 				return rev, ErrQuota
+			}
+			if !state.unlimited && state.pending >= maxOutstandingPendingRequests {
+				return rev, ErrPending
 			}
 			if rev.Config.Mode == "ratio" {
 				group, err := accounting.group(ctx, window)

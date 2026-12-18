@@ -48,7 +48,7 @@ func (s *Service) selectAllocationAccount(ctx context.Context, userID, groupID i
 	}
 	// Resolve Claude egress blocks BEFORE opening the SQLite transaction to avoid nested DB
 	// queries deadlocking on single-connection SQLite pools.
-	claudeEgressBlocks := s.prepareClaudeEgressBlocks(ctx)
+	claudeEgressBlocks := s.prepareClaudeEgressBlocks(ctx, provider, kind)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", digest, err

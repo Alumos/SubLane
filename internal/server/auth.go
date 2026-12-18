@@ -169,7 +169,7 @@ func decodeJSONLimit(w http.ResponseWriter, r *http.Request, into any, limitByte
 }
 
 func (h *authHTTP) state(w http.ResponseWriter, r *http.Request) {
-	state, err := h.stateForTenant(r.Context(), token(r))
+	state, err := h.stateForTenant(r.Context(), token(r), true)
 	if err != nil {
 		authError(w, err)
 		return
@@ -194,7 +194,7 @@ func (h *authHTTP) writeState(w http.ResponseWriter, status int, state auth.Stat
 	}{State: state, TimeZone: name, Demo: h.demo, TurnstileSiteKey: siteKey})
 }
 
-func (h *authHTTP) stateForTenant(ctx context.Context, sessionToken string) (auth.State, error) {
+func (h *authHTTP) stateForTenant(ctx context.Context, sessionToken string, includeWorkspaces bool) (auth.State, error) {
 	state, err := h.service.State(ctx, sessionToken)
 	if err != nil || state.User == nil {
 		return state, err
@@ -220,11 +220,13 @@ func (h *authHTTP) stateForTenant(ctx context.Context, sessionToken string) (aut
 	} else {
 		state.User.Role = auth.RoleMember
 	}
-	workspaces, err := h.tenants.List(ctx, state.User.ID)
-	if err != nil {
-		return auth.State{}, err
+	if includeWorkspaces {
+		workspaces, err := h.tenants.List(ctx, state.User.ID)
+		if err != nil {
+			return auth.State{}, err
+		}
+		state.WorkspaceCount = len(workspaces)
 	}
-	state.WorkspaceCount = len(workspaces)
 	return state, nil
 }
 
@@ -261,7 +263,7 @@ func (h *authHTTP) authenticate(w http.ResponseWriter, r *http.Request, setup bo
 }
 
 func (h *authHTTP) completeSession(w http.ResponseWriter, r *http.Request, session auth.Session, status int) {
-	scoped, err := h.stateForTenant(r.Context(), session.Token)
+	scoped, err := h.stateForTenant(r.Context(), session.Token, false)
 	if err != nil {
 		_ = h.service.Revoke(r.Context(), session.Token)
 		authError(w, err)
@@ -353,7 +355,7 @@ func (h *authHTTP) requireUser(next http.Handler) http.Handler {
 		if r.Method != "GET" && r.Method != "HEAD" && !h.sameOrigin(w, r) {
 			return
 		}
-		state, err := h.stateForTenant(r.Context(), token(r))
+		state, err := h.stateForTenant(r.Context(), token(r), false)
 		if err != nil {
 			authError(w, err)
 			return

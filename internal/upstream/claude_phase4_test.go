@@ -280,3 +280,50 @@ func TestSubscriptionResetAtParsesNaiveISOAsUTC(t *testing.T) {
 		}
 	}
 }
+
+func TestEgressProxyKeyRedactsCredentialsAndFailsClosed(t *testing.T) {
+	key := EgressProxyKey("socks5h://alice:supersecret@proxy.example.com:1080")
+	if strings.Contains(key, "alice") || strings.Contains(key, "supersecret") {
+		t.Fatalf("EgressProxyKey leaked credentials: %q", key)
+	}
+	if !strings.HasPrefix(key, "socks5h://proxy.example.com:1080#") {
+		t.Fatalf("unexpected redacted key format: %q", key)
+	}
+	key2 := EgressProxyKey("socks5h://bob:othersecret@proxy.example.com:1080")
+	if key == key2 {
+		t.Fatalf("distinct credentials collapsed to same key: %q", key)
+	}
+	// Unproxied probe failure must fail closed when custom allowedRegions is configured.
+	r := EvaluateEgressVerdict(EgressReport{
+		ProxyConfigured: false,
+		Direct:          EgressTrace{OK: false, Err: "timeout"},
+	}, "", []string{"US"}, nil)
+	if r.Verdict != "fatal" {
+		t.Fatalf("expected fatal on failed probe with allowedRegions, got %+v", r)
+	}
+}
+
+func TestPeekedBodyReadReturnsEOFAfterClose(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	resp := &http.Response{StatusCode: 200, Body: pr}
+	wrapped, overloaded := detectCodexOverload(resp)
+	if overloaded {
+		t.Fatal("unexpected overload on idle stream")
+	}
+	_ = wrapped.Body.Close()
+	done := make(chan error, 1)
+	go func() {
+		buf := make([]byte, 16)
+		_, err := wrapped.Body.Read(buf)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("expected non-nil error after Close")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("peekedBody.Read deadlocked after Close")
+	}
+}

@@ -126,24 +126,31 @@ func (s *Service) MaxRequestBody() int64 {
 
 // prepareClaudeEgressBlocks evaluates cached Cloudflare egress verdicts for Claude accounts
 // outside of any SQLite transaction so selection never opens a second DB connection under tx.
-func (s *Service) prepareClaudeEgressBlocks(ctx context.Context) map[string]error {
+func (s *Service) prepareClaudeEgressBlocks(ctx context.Context, provider string, kind Kind) map[string]error {
 	if s.provider == nil || s.provider.EgressGuard() == nil || !s.provider.EgressGuard().HasReports() {
+		return nil
+	}
+	if (provider != "" && provider != "claude") || kind.codexOnly() || kind.IsGemini() || kind.IsImage() {
 		return nil
 	}
 	antiBan, err := s.accounts.ClaudeAntiBan(ctx)
 	if err != nil || antiBan.EgressGuardMode != "block" {
 		return nil
 	}
-	list, err := s.accounts.List(ctx)
+	rows, err := s.queries.ListAccounts(ctx, s.tenantID)
 	if err != nil {
 		return nil
 	}
 	var blocked map[string]error
-	for _, acc := range list {
+	for _, acc := range rows {
 		if acc.Provider != "claude" {
 			continue
 		}
-		if err := s.checkClaudeAccountEgress(ctx, acc.ID, acc.ProxyID); err != nil {
+		proxyID := ""
+		if acc.ProxyID != nil {
+			proxyID = *acc.ProxyID
+		}
+		if err := s.claudeAccountEgressWithConfig(ctx, acc.ID, proxyID, antiBan, false); err != nil {
 			if blocked == nil {
 				blocked = make(map[string]error)
 			}
@@ -170,14 +177,25 @@ func (s *Service) claudeAccountEgress(ctx context.Context, accountID, proxyID st
 		return nil
 	}
 	antiBan, err := s.accounts.ClaudeAntiBan(ctx)
-	if err != nil || antiBan.EgressGuardMode == "off" {
+	if err != nil {
+		return &upstream.ClaudeGuardError{
+			Status:  http.StatusServiceUnavailable,
+			Code:    "egress_blocked",
+			Message: "Upstream traffic blocked by egress guard: failed to load workspace policy.",
+		}
+	}
+	return s.claudeAccountEgressWithConfig(ctx, accountID, proxyID, antiBan, live)
+}
+
+func (s *Service) claudeAccountEgressWithConfig(ctx context.Context, accountID, proxyID string, antiBan accounts.ClaudeAntiBanConfig, live bool) error {
+	if s.provider == nil || s.provider.EgressGuard() == nil || antiBan.EgressGuardMode == "off" {
 		return nil
 	}
 	proxyURL := ""
 	if proxyID != "" {
 		resolved, pErr := s.accounts.ProxyURL(ctx, proxyID)
 		if pErr != nil {
-			if live && antiBan.EgressGuardMode == "block" {
+			if antiBan.EgressGuardMode == "block" {
 				return &upstream.ClaudeGuardError{
 					Status:  http.StatusServiceUnavailable,
 					Code:    "egress_blocked",
@@ -190,10 +208,10 @@ func (s *Service) claudeAccountEgress(ctx context.Context, accountID, proxyID st
 		}
 	}
 	var profile accounts.ClientProfile
-	if fp, err := s.accounts.Fingerprint(ctx, accountID); err == nil {
-		profile = fp.Profile
+	if p, err := s.accounts.ClientProfileOf(ctx, accountID); err == nil {
+		profile = p
 	}
-	key := upstream.EgressProxyKey(proxyURL)
+	key := upstream.EgressTenantProxyKey(s.tenantID, proxyURL)
 	if live {
 		return s.provider.EgressGuard().EnsureFreshCheck(ctx, key, proxyURL, antiBan, profile)
 	}
@@ -214,13 +232,37 @@ func (s *Service) CountTokens(ctx context.Context, userID, groupID int64, raw []
 	if json.Unmarshal(input["model"], &model) != nil || !safeModel.MatchString(model) {
 		return nil, upstream.ErrInput
 	}
-	antiBan, _ := s.accounts.ClaudeAntiBan(ctx)
+	if s.content != nil {
+		if _, err := s.content.Check(ctx, raw, s.MaxRequestBody()); err != nil {
+			return nil, err
+		}
+	}
+	antiBan, err := s.accounts.ClaudeAntiBan(ctx)
+	if err != nil {
+		return nil, &upstream.ClaudeGuardError{
+			Status:  http.StatusServiceUnavailable,
+			Code:    "policy_unavailable",
+			Message: "Failed to load Claude workspace policy.",
+		}
+	}
 	if cleaned, findings, err := upstream.ScanClaudeStego(raw, antiBan.StegoMode); err != nil {
 		return nil, err
 	} else if len(findings) > 0 {
 		logging.From(ctx).Warn("claude stego marker handled on count_tokens", "mode", antiBan.StegoMode, "findings", len(findings))
 		raw = cleaned
 		_ = json.Unmarshal(raw, &input)
+	}
+	identity, _ := ctx.Value(requestKey{}).(requestIdentity)
+	keyMode := antiBan.EffectiveKeyMode(identity.KeyID)
+	if keyMode == "claude_code" {
+		if ok, missing := upstream.CheckClaudeCodeHeaders(headers); !ok {
+			return nil, upstream.GuardRejectedHeaderError(missing)
+		}
+		if antiBan.IdentityMode != "log" && antiBan.IdentityMode != "off" {
+			if err := upstream.CheckClaudeBodyIdentity(raw, antiBan.IdentityMode); err != nil {
+				return nil, err
+			}
+		}
 	}
 	providerFilter, targetModel := groups.SplitModel(model)
 	if targetModel == "" || len(targetModel) > 128 {
@@ -232,6 +274,19 @@ func (s *Service) CountTokens(ctx context.Context, userID, groupID int64, raw []
 	if err := s.AuthorizeModel(ctx, userID, groupID, model); err != nil {
 		return nil, err
 	}
+	s.mu.Lock()
+	if err := s.admitMember(ctx, userID); err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		if s.memberActive[userID] > 0 {
+			s.memberActive[userID]--
+		}
+		s.mu.Unlock()
+	}()
 	if targetModel != model {
 		input["model"], _ = json.Marshal(targetModel)
 		encoded, err := json.Marshal(input)
@@ -248,17 +303,25 @@ func (s *Service) CountTokens(ctx context.Context, userID, groupID int64, raw []
 	if err != nil {
 		return nil, err
 	}
+	nowUnix := s.now().Unix()
 	var candidate string
 	var egressErr error
 	for _, row := range rows {
 		if !allowed[row.ID] || row.Provider != "claude" || !row.Enabled || row.Status == "reauth_required" {
 			continue
 		}
+		s.mu.Lock()
+		st := s.health[row.ID]
+		unhealthy := st != nil && (st.CooldownUntil > nowUnix || (row.MaxConcurrency > 0 && st.InFlight >= row.MaxConcurrency))
+		s.mu.Unlock()
+		if unhealthy {
+			continue
+		}
 		proxyID := ""
 		if row.ProxyID != nil {
 			proxyID = *row.ProxyID
 		}
-		if err := s.verifyClaudeAccountEgress(ctx, row.ID, proxyID); err != nil {
+		if err := s.claudeAccountEgressWithConfig(ctx, row.ID, proxyID, antiBan, true); err != nil {
 			egressErr = err
 			continue
 		}
@@ -276,9 +339,11 @@ func (s *Service) CountTokens(ctx context.Context, userID, groupID int64, raw []
 		return nil, err
 	}
 	seenVer := upstream.ExtractClaudeClientVersion(headers.Get("User-Agent"))
-	pinnedVer, _ := s.accounts.PinClaudeCCVersion(ctx, candidate, seenVer)
-	if pinnedVer == "" {
-		pinnedVer = credential.Profile.CCVersion
+	pinnedVer, needPin := accounts.PickMonotonicVersion(credential.Profile.CCVersion, seenVer)
+	if needPin {
+		if v, pErr := s.accounts.PinClaudeCCVersion(ctx, candidate, seenVer); pErr == nil && v != "" {
+			pinnedVer = v
+		}
 	}
 	deviceID, _, _ := s.accounts.ResolveClaudeDeviceID(ctx, credential)
 	keySeed := fmt.Sprintf("user:%d:group:%d", userID, groupID)
@@ -286,7 +351,7 @@ func (s *Service) CountTokens(ctx context.Context, userID, groupID int64, raw []
 	countCtx := upstream.WithClaudeExecution(ctx, upstream.ClaudeExecutionOptions{
 		Config:        antiBan,
 		KeySeed:       keySeed,
-		KeyMode:       antiBan.DefaultKeyMode,
+		KeyMode:       keyMode,
 		PinnedVersion: pinnedVer,
 		DeviceID:      deviceID,
 		AccountUUID:   accounts.ClaudeAccountUUID(credential),
@@ -353,7 +418,20 @@ func (s *Service) Open(ctx context.Context, userID, groupID int64, raw []byte, h
 	if err := s.checkContent(ctx, entry, raw); err != nil {
 		return nil, err
 	}
-	antiBan, _ := s.accounts.ClaudeAntiBan(ctx)
+	var antiBan accounts.ClaudeAntiBanConfig
+	var antiBanLoaded bool
+	if kind == Messages || kind == Chat {
+		var policyErr error
+		antiBan, policyErr = s.accounts.ClaudeAntiBan(ctx)
+		if policyErr != nil {
+			return nil, &upstream.ClaudeGuardError{
+				Status:  http.StatusServiceUnavailable,
+				Code:    "policy_unavailable",
+				Message: "Failed to load Claude workspace policy.",
+			}
+		}
+		antiBanLoaded = true
+	}
 	if kind == Messages || kind == Chat {
 		if cleaned, findings, err := upstream.ScanClaudeStego(raw, antiBan.StegoMode); err != nil {
 			logging.From(ctx).Warn("claude stego marker blocked", "detail", err.Error(), "findings", len(findings))
@@ -467,7 +545,19 @@ func (s *Service) Open(ctx context.Context, userID, groupID int64, raw []byte, h
 		return nil, err
 	}
 	if leasedAccount.Provider == "claude" {
-		if egressErr := s.verifyClaudeAccountEgress(ctx, id, leasedAccount.ProxyID); egressErr != nil {
+		if !antiBanLoaded {
+			var policyErr error
+			antiBan, policyErr = s.accounts.ClaudeAntiBan(ctx)
+			if policyErr != nil {
+				return nil, &upstream.ClaudeGuardError{
+					Status:  http.StatusServiceUnavailable,
+					Code:    "egress_blocked",
+					Message: "Upstream traffic blocked by egress guard: failed to load workspace policy.",
+				}
+			}
+			antiBanLoaded = true
+		}
+		if egressErr := s.claudeAccountEgressWithConfig(ctx, id, leasedAccount.ProxyID, antiBan, true); egressErr != nil {
 			logging.From(ctx).Warn("claude pre-flight egress check blocked session", "account_id", id, "error", egressErr)
 			return nil, egressErr
 		}
@@ -517,11 +607,23 @@ func (s *Service) Open(ctx context.Context, userID, groupID int64, raw []byte, h
 	// Use the local resource ID here; a provider credential's account ID may identify a user.
 	upstreamCtx = logging.WithLogger(upstreamCtx, logging.From(ctx).With("request_id", entry.record.RequestID, "tenant_id", s.tenantID, "account_id", id, "provider", entry.record.Provider))
 	if credential.Kind() == "claude" {
-		antiBan, _ := s.accounts.ClaudeAntiBan(ctx)
+		if !antiBanLoaded {
+			var policyErr error
+			antiBan, policyErr = s.accounts.ClaudeAntiBan(ctx)
+			if policyErr != nil {
+				return nil, &upstream.ClaudeGuardError{
+					Status:  http.StatusServiceUnavailable,
+					Code:    "policy_unavailable",
+					Message: "Failed to load Claude workspace policy.",
+				}
+			}
+		}
 		seenVer := upstream.ExtractClaudeClientVersion(headers.Get("User-Agent"))
-		pinnedVer, _ := s.accounts.PinClaudeCCVersion(ctx, id, seenVer)
-		if pinnedVer == "" {
-			pinnedVer = credential.Profile.CCVersion
+		pinnedVer, needPin := accounts.PickMonotonicVersion(credential.Profile.CCVersion, seenVer)
+		if needPin {
+			if v, pErr := s.accounts.PinClaudeCCVersion(ctx, id, seenVer); pErr == nil && v != "" {
+				pinnedVer = v
+			}
 		}
 		deviceID, _, _ := s.accounts.ResolveClaudeDeviceID(ctx, credential)
 		keySeed := fmt.Sprintf("key:%d:user:%d", entry.record.KeyID, userID)
@@ -593,7 +695,7 @@ func (s *Service) Open(ctx context.Context, userID, groupID int64, raw []byte, h
 	if result.StatusCode == 401 {
 		_ = s.accounts.RecordUse(ctx, id, credential.AccessToken, false)
 	}
-	if result.StatusCode >= 200 && result.StatusCode < 300 {
+	if result.StatusCode >= 200 && result.StatusCode < 300 && (leasedAccount.Status != "ready" || credential.Rejected) {
 		_ = s.accounts.RecordUse(ctx, id, credential.AccessToken, true)
 	}
 	return trackExchange(result, entry, upstreamCtx, releaseUpstream), nil

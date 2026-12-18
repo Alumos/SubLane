@@ -118,7 +118,7 @@ func EstimateImageTokens(b64 string, imageCap int) int {
 	if !ok {
 		return imageCap
 	}
-	byPixels := int(math.Ceil(float64(w*h) / pixelsPerImageToken))
+	byPixels := int(math.Ceil((float64(w) * float64(h)) / pixelsPerImageToken))
 	if byPixels < 1 {
 		return 1
 	}

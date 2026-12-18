@@ -188,3 +188,27 @@ func TestRenderConfigYAMLFailsClosedWithMatchReject(t *testing.T) {
 		t.Fatalf("expected fail-closed [MATCH,REJECT] rules, got %v", cfg.Rules)
 	}
 }
+
+func TestSanitizeProxyConfigStripsDangerousFields(t *testing.T) {
+	nodes, err := ParseYAMLNodes(`
+proxies:
+  - name: evil
+    type: ss
+    server: 1.1.1.1
+    port: 443
+    cipher: aes-128-gcm
+    password: secret
+    dialer-proxy: node_other_tenant
+    ca: /etc/passwd
+    private-key: /root/.ssh/id_rsa
+    config-file: /etc/hosts
+`)
+	if err != nil || len(nodes) != 1 {
+		t.Fatalf("ParseYAMLNodes failed: %v", err)
+	}
+	for _, forbidden := range []string{"dialer-proxy", "ca", "private-key", "config-file"} {
+		if _, ok := nodes[0].Config[forbidden]; ok {
+			t.Fatalf("dangerous YAML key %q was not stripped: %+v", forbidden, nodes[0].Config)
+		}
+	}
+}

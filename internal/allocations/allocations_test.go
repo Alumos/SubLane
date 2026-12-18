@@ -1341,6 +1341,20 @@ func TestPendingUsageDoesNotReserveAdmissionAfterRequestEnds(t *testing.T) {
 	if len(detail.Pending) != 4 || detail.Balances[0].PendingCurrent != 4 || detail.Balances[0].Reserved != 0 || detail.Balances[0].Admission != "active" {
 		t.Fatal("pending usage still reserved capacity or disappeared", detail.Balances, detail.Pending)
 	}
+	// Accumulating excessive unsettled pending requests must eventually block admission with ErrPending.
+	for i := 4; i < maxOutstandingPendingRequests; i++ {
+		id := fmt.Sprintf("synthetic-pending-%d", i)
+		r := Request{ID: id, SchemeID: scheme.ID, UserID: user, GroupID: 2, AccountID: account, Model: "synthetic", StartedAt: now}
+		if err := Begin(ctx, q, r, now, time.UTC); err != nil {
+			t.Fatal(err)
+		}
+		if err := Finish(ctx, q, id, Completion{Dispatched: true}, now*1000, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := Check(ctx, q, scheme.ID, user, 2, account, "synthetic", now, time.UTC); !errors.Is(err, ErrPending) {
+		t.Fatalf("excessive pending requests bypassed quota guard: got %v, want ErrPending", err)
+	}
 }
 
 func TestPartialPendingUsageDoesNotChargeUntilConfirmed(t *testing.T) {

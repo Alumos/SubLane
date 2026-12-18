@@ -141,23 +141,26 @@ func MaintainClaudeAntiBan(
 				}
 				proxyURL := ""
 				if acc.ProxyID != "" {
-					if resolved, pErr := acctSvc.ProxyURL(ctx, acc.ProxyID); pErr == nil {
-						proxyURL = resolved
+					resolved, pErr := acctSvc.ProxyURL(ctx, acc.ProxyID)
+					if pErr != nil {
+						slog.Warn("Skipping Claude egress probe: bound proxy unavailable", "tenant_id", tid, "account_id", acc.ID, "error", pErr)
+						continue
 					}
+					proxyURL = resolved
 				}
-				key := upstream.EgressProxyKey(proxyURL)
+				key := upstream.EgressTenantProxyKey(tid, proxyURL)
 				if probed[key] {
 					continue
 				}
 				probed[key] = true
 				var profile accounts.ClientProfile
-				if fp, fpErr := acctSvc.Fingerprint(ctx, acc.ID); fpErr == nil {
-					profile = fp.Profile
+				if p, pErr := acctSvc.ClientProfileOf(ctx, acc.ID); pErr == nil {
+					profile = p
 				}
 				allowed, blocked := accounts.EffectiveClaudeRegions(cfg, profile)
 				rep := egressGuard.Probe(ctx, key, proxyURL, allowed, blocked)
 				if rep.Verdict == "fatal" {
-					slog.Warn("Claude egress guard fatal", "tenant_id", tid, "proxy_key", key, "reason", rep.Reason, "loc", rep.Observed.Loc, "ip", rep.Observed.IP)
+					slog.Warn("Claude egress guard fatal", "tenant_id", tid, "proxy_key", rep.ProxyKey, "reason", rep.Reason, "loc", rep.Observed.Loc, "ip", rep.Observed.IP)
 				}
 			}
 		}
@@ -190,16 +193,19 @@ func MaintainClaudeAntiBan(
 				}
 				proxyURL := ""
 				if acc.ProxyID != "" {
-					if resolved, pErr := acctSvc.ProxyURL(ctx, acc.ProxyID); pErr == nil {
-						proxyURL = resolved
+					resolved, pErr := acctSvc.ProxyURL(ctx, acc.ProxyID)
+					if pErr != nil {
+						slog.Warn("Skipping Claude OAuth keepalive: bound proxy unavailable", "tenant_id", tid, "account_id", acc.ID, "error", pErr)
+						continue
 					}
+					proxyURL = resolved
 				}
 				var profile accounts.ClientProfile
-				if fp, fpErr := acctSvc.Fingerprint(ctx, acc.ID); fpErr == nil {
-					profile = fp.Profile
+				if p, pErr := acctSvc.ClientProfileOf(ctx, acc.ID); pErr == nil {
+					profile = p
 				}
 				if egressGuard != nil {
-					if err := egressGuard.EnsureFreshCheck(ctx, upstream.EgressProxyKey(proxyURL), proxyURL, cfg, profile); err != nil {
+					if err := egressGuard.EnsureFreshCheck(ctx, upstream.EgressTenantProxyKey(tid, proxyURL), proxyURL, cfg, profile); err != nil {
 						slog.Warn("Claude OAuth keepalive cut off by egress guard", "tenant_id", tid, "account_id", acc.ID, "error", err)
 						continue
 					}

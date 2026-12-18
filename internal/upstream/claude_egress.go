@@ -2,9 +2,12 @@ package upstream
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -14,11 +17,15 @@ import (
 )
 
 const (
-	DefaultEgressProbeURL     = "https://api.anthropic.com/cdn-cgi/trace"
-	egressProbeTimeout        = 8 * time.Second
-	egressRecheckInterval     = 5 * time.Minute
-	egressPreflightOKMaxAge   = 30 * time.Second
-	egressPreflightFailMaxAge = 5 * time.Second
+	DefaultEgressProbeURL      = "https://api.anthropic.com/cdn-cgi/trace"
+	egressProbeTimeout         = 8 * time.Second
+	egressDirectControlTimeout = 2 * time.Second
+	egressDirectCacheTTL       = 5 * time.Minute
+	egressRecheckInterval      = 5 * time.Minute
+	egressPreflightOKMaxAge    = 30 * time.Second
+	egressPreflightRefreshLead = 22 * time.Second
+	egressPreflightFailMaxAge  = 5 * time.Second
+	egressMaxCachedEntries     = 256
 )
 
 // EgressTrace holds fields parsed from Cloudflare's /cdn-cgi/trace response.
@@ -110,7 +117,11 @@ func EvaluateEgressVerdict(r EgressReport, lastIP string, allowedRegions, blocke
 		} else {
 			out.Observed = out.Direct
 			out.Conclusive = false
-			out.Verdict = "unknown"
+			if len(allowedRegions) > 0 {
+				out.Verdict = "fatal"
+			} else {
+				out.Verdict = "unknown"
+			}
 			out.Reason = "probe_failed"
 			return out
 		}
@@ -176,10 +187,12 @@ type EgressGuard struct {
 	preflightOKMaxAge time.Duration
 	preflightFailAge  time.Duration
 
-	mu       sync.Mutex
-	reports  map[string]EgressReport
-	lastIPs  map[string]string
-	inFlight map[string]chan struct{}
+	mu             sync.Mutex
+	reports        map[string]EgressReport
+	lastIPs        map[string]string
+	inFlight       map[string]chan struct{}
+	directCached   EgressTrace
+	directCachedAt int64
 }
 
 func NewEgressGuard(client *http.Client, probeURL string) *EgressGuard {
@@ -210,8 +223,8 @@ func (g *EgressGuard) SetPreflightLive(enabled bool) {
 	g.mu.Unlock()
 }
 
-func (g *EgressGuard) probeOnce(ctx context.Context, proxyURL string) EgressTrace {
-	pctx, cancel := context.WithTimeout(ctx, egressProbeTimeout)
+func (g *EgressGuard) probeOnceWithTimeout(ctx context.Context, proxyURL string, timeout time.Duration) EgressTrace {
+	pctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	if proxyURL != "" {
 		pctx = WithProxyURL(pctx, proxyURL)
@@ -234,10 +247,39 @@ func (g *EgressGuard) probeOnce(ctx context.Context, proxyURL string) EgressTrac
 	return ParseCloudflareTrace(string(raw))
 }
 
+func (g *EgressGuard) probeOnce(ctx context.Context, proxyURL string) EgressTrace {
+	return g.probeOnceWithTimeout(ctx, proxyURL, egressProbeTimeout)
+}
+
+func (g *EgressGuard) evictOldestLocked() {
+	if len(g.reports) < egressMaxCachedEntries {
+		return
+	}
+	var oldestKey string
+	var oldestAt int64
+	first := true
+	for k, rep := range g.reports {
+		if k == "direct" {
+			continue
+		}
+		if first || rep.CheckedAt < oldestAt {
+			oldestKey = k
+			oldestAt = rep.CheckedAt
+			first = false
+		}
+	}
+	if oldestKey != "" {
+		delete(g.reports, oldestKey)
+		delete(g.lastIPs, oldestKey)
+	}
+}
+
 // Probe runs a single-flight dual probe (direct + proxied if proxyURL != "") and caches the report.
 func (g *EgressGuard) Probe(ctx context.Context, proxyKey, proxyURL string, allowedRegions, blockedRegions []string) EgressReport {
 	if proxyKey == "" {
 		proxyKey = "direct"
+	} else {
+		proxyKey = sanitizeEgressKey(proxyKey)
 	}
 	g.mu.Lock()
 	if wait, busy := g.inFlight[proxyKey]; busy {
@@ -245,16 +287,42 @@ func (g *EgressGuard) Probe(ctx context.Context, proxyKey, proxyURL string, allo
 		select {
 		case <-wait:
 		case <-ctx.Done():
+			g.mu.Lock()
+			rep, ok := g.reports[proxyKey]
+			lastIP := g.lastIPs[proxyKey]
+			g.mu.Unlock()
+			if !ok {
+				return EgressReport{
+					ProxyKey:        proxyKey,
+					ProxyConfigured: proxyURL != "",
+					Verdict:         "fatal",
+					Reason:          "probe_canceled",
+					CheckedAt:       g.now().Unix(),
+				}
+			}
+			return EvaluateEgressVerdict(rep, lastIP, allowedRegions, blockedRegions)
 		}
 		g.mu.Lock()
-		rep := g.reports[proxyKey]
+		rep, ok := g.reports[proxyKey]
 		lastIP := g.lastIPs[proxyKey]
 		g.mu.Unlock()
+		if !ok {
+			return EgressReport{
+				ProxyKey:        proxyKey,
+				ProxyConfigured: proxyURL != "",
+				Verdict:         "fatal",
+				Reason:          "probe_failed",
+				CheckedAt:       g.now().Unix(),
+			}
+		}
 		return EvaluateEgressVerdict(rep, lastIP, allowedRegions, blockedRegions)
 	}
 	done := make(chan struct{})
 	g.inFlight[proxyKey] = done
 	lastIP := g.lastIPs[proxyKey]
+	nowUnix := g.now().Unix()
+	cachedDirect := g.directCached
+	useCachedDirect := proxyURL != "" && g.directCachedAt > 0 && nowUnix-g.directCachedAt < int64(egressDirectCacheTTL/time.Second)
 	g.mu.Unlock()
 
 	defer func() {
@@ -266,11 +334,21 @@ func (g *EgressGuard) Probe(ctx context.Context, proxyKey, proxyURL string, allo
 
 	var directTrace, proxiedTrace EgressTrace
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		directTrace = g.probeOnce(ctx, "")
-	}()
+	needDirectProbe := !useCachedDirect
+	if useCachedDirect {
+		directTrace = cachedDirect
+	} else {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			timeout := egressProbeTimeout
+			if proxyURL != "" {
+				// Cap direct control-group probe so a blackholed host never stalls a healthy proxy for 8s.
+				timeout = egressDirectControlTimeout
+			}
+			directTrace = g.probeOnceWithTimeout(ctx, "", timeout)
+		}()
+	}
 	if proxyURL != "" {
 		wg.Add(1)
 		go func() {
@@ -290,6 +368,13 @@ func (g *EgressGuard) Probe(ctx context.Context, proxyKey, proxyURL string, allo
 	evaluated := EvaluateEgressVerdict(base, lastIP, allowedRegions, blockedRegions)
 
 	g.mu.Lock()
+	if needDirectProbe {
+		g.directCached = directTrace
+		g.directCachedAt = evaluated.CheckedAt
+	}
+	if _, exists := g.reports[proxyKey]; !exists {
+		g.evictOldestLocked()
+	}
 	g.reports[proxyKey] = evaluated
 	if evaluated.Conclusive && evaluated.Observed.IP != "" {
 		g.lastIPs[proxyKey] = evaluated.Observed.IP
@@ -302,9 +387,15 @@ func (g *EgressGuard) Probe(ctx context.Context, proxyKey, proxyURL string, allo
 func (g *EgressGuard) RecordReport(proxyKey string, report EgressReport) {
 	if proxyKey == "" {
 		proxyKey = "direct"
+	} else {
+		proxyKey = sanitizeEgressKey(proxyKey)
 	}
+	report.ProxyKey = proxyKey
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if _, exists := g.reports[proxyKey]; !exists {
+		g.evictOldestLocked()
+	}
 	g.reports[proxyKey] = report
 	if report.Conclusive && report.Observed.IP != "" {
 		g.lastIPs[proxyKey] = report.Observed.IP
@@ -315,6 +406,8 @@ func (g *EgressGuard) RecordReport(proxyKey string, report EgressReport) {
 func (g *EgressGuard) Report(proxyKey string, allowedRegions, blockedRegions []string) (EgressReport, bool) {
 	if proxyKey == "" {
 		proxyKey = "direct"
+	} else {
+		proxyKey = sanitizeEgressKey(proxyKey)
 	}
 	g.mu.Lock()
 	rep, ok := g.reports[proxyKey]
@@ -355,8 +448,9 @@ func (g *EgressGuard) Check(proxyKey string, cfg accounts.ClaudeAntiBanConfig, p
 	if g == nil || strings.EqualFold(cfg.EgressGuardMode, "off") {
 		return nil
 	}
+	safeKey := sanitizeEgressKey(proxyKey)
 	allowed, blocked := accounts.EffectiveClaudeRegions(cfg, profile)
-	rep, ok := g.Report(proxyKey, allowed, blocked)
+	rep, ok := g.Report(safeKey, allowed, blocked)
 	if !ok {
 		return nil
 	}
@@ -365,7 +459,7 @@ func (g *EgressGuard) Check(proxyKey string, cfg accounts.ClaudeAntiBanConfig, p
 			Status:  http.StatusServiceUnavailable,
 			Code:    "egress_blocked",
 			Message: "Upstream traffic blocked by egress guard: proxy exit failed verification or is outside allowed regions.",
-			Detail:  fmt.Sprintf("proxy=%s reason=%s loc=%s ip=%s", proxyKey, rep.Reason, rep.Observed.Loc, rep.Observed.IP),
+			Detail:  fmt.Sprintf("proxy=%s reason=%s loc=%s ip=%s", safeKey, rep.Reason, rep.Observed.Loc, rep.Observed.IP),
 		}
 	}
 	return nil
@@ -374,13 +468,15 @@ func (g *EgressGuard) Check(proxyKey string, cfg accounts.ClaudeAntiBanConfig, p
 // EnsureFreshCheck performs a real-time synchronous /cdn-cgi/trace check before establishing a
 // Claude session or OAuth refresh whenever pre-flight probing is enabled and the cached report is
 // absent or older than its freshness window (30s for ok/warn, 5s for fatal/unknown so recovered
-// nodes unblock promptly). Concurrent callers share one single-flight probe per proxy.
+// nodes unblock promptly). Active routes pre-warm asynchronously after 22s so steady-state TTFT
+// stays zero while expired/down nodes still fail closed synchronously.
 func (g *EgressGuard) EnsureFreshCheck(ctx context.Context, proxyKey, proxyURL string, cfg accounts.ClaudeAntiBanConfig, profile accounts.ClientProfile) error {
 	if g == nil || strings.EqualFold(cfg.EgressGuardMode, "off") {
 		return nil
 	}
+	safeKey := sanitizeEgressKey(proxyKey)
 	allowed, blocked := accounts.EffectiveClaudeRegions(cfg, profile)
-	rep, ok := g.Report(proxyKey, allowed, blocked)
+	rep, ok := g.Report(safeKey, allowed, blocked)
 
 	g.mu.Lock()
 	live := g.preflightLive
@@ -390,13 +486,18 @@ func (g *EgressGuard) EnsureFreshCheck(ctx context.Context, proxyKey, proxyURL s
 
 	if live {
 		maxAge := okMaxAge
-		if ok && (rep.Verdict == "fatal" || rep.Verdict == "unknown") {
+		isHealthy := ok && rep.Verdict != "fatal" && rep.Verdict != "unknown"
+		if ok && !isHealthy {
 			maxAge = failMaxAge
 		}
-		stale := !ok || rep.CheckedAt <= 0 || g.now().Unix()-rep.CheckedAt >= int64(maxAge/time.Second)
+		age := g.now().Unix() - rep.CheckedAt
+		stale := !ok || rep.CheckedAt <= 0 || age >= int64(maxAge/time.Second)
 		if stale {
-			rep = g.Probe(ctx, proxyKey, proxyURL, allowed, blocked)
+			rep = g.Probe(ctx, safeKey, proxyURL, allowed, blocked)
 			ok = true
+		} else if isHealthy && age >= int64(egressPreflightRefreshLead/time.Second) {
+			// Proactively refresh warm cache in background before 30s expiry without blocking TTFT.
+			g.triggerAsyncRefresh(safeKey, proxyURL, allowed, blocked)
 		}
 	}
 	if !ok {
@@ -407,16 +508,67 @@ func (g *EgressGuard) EnsureFreshCheck(ctx context.Context, proxyKey, proxyURL s
 			Status:  http.StatusServiceUnavailable,
 			Code:    "egress_blocked",
 			Message: "Upstream traffic blocked by egress guard: proxy exit failed verification or is outside allowed regions.",
-			Detail:  fmt.Sprintf("proxy=%s reason=%s loc=%s ip=%s", proxyKey, rep.Reason, rep.Observed.Loc, rep.Observed.IP),
+			Detail:  fmt.Sprintf("proxy=%s reason=%s loc=%s ip=%s", safeKey, rep.Reason, rep.Observed.Loc, rep.Observed.IP),
 		}
 	}
 	return nil
 }
 
-// EgressProxyKey derives a stable cache key for an account's proxy binding.
+func (g *EgressGuard) triggerAsyncRefresh(proxyKey, proxyURL string, allowed, blocked []string) {
+	g.mu.Lock()
+	_, busy := g.inFlight[proxyKey]
+	g.mu.Unlock()
+	if busy {
+		return
+	}
+	allowedCopy := slices.Clone(allowed)
+	blockedCopy := slices.Clone(blocked)
+	go func() {
+		bgCtx, cancel := context.WithTimeout(context.Background(), egressProbeTimeout+time.Second)
+		defer cancel()
+		g.Probe(bgCtx, proxyKey, proxyURL, allowedCopy, blockedCopy)
+	}()
+}
+
+// sanitizeEgressKey strips any embedded proxy credentials (user:password) before storing or
+// exposing a cache key in API responses, error details, or logs.
+func sanitizeEgressKey(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "direct" {
+		return "direct"
+	}
+	if !strings.Contains(trimmed, "://") {
+		return trimmed
+	}
+	prefix := ""
+	target := trimmed
+	if idx := strings.Index(trimmed, "|"); idx > 0 && strings.Contains(trimmed[idx+1:], "://") {
+		prefix = trimmed[:idx+1]
+		target = trimmed[idx+1:]
+	}
+	u, err := url.Parse(target)
+	if err != nil || u == nil || u.User == nil {
+		return trimmed
+	}
+	sum := sha256.Sum256([]byte(target))
+	clean := *u
+	clean.User = nil
+	return prefix + clean.String() + "#" + hex.EncodeToString(sum[:6])
+}
+
+// EgressProxyKey derives a stable, credential-free cache key for an account's proxy binding.
 func EgressProxyKey(proxyURL string) string {
+	return sanitizeEgressKey(proxyURL)
+}
+
+// EgressTenantProxyKey scopes a credential-free egress cache key to a workspace tenant so
+// distinct workspaces sharing a proxy address cannot overwrite each other's reports.
+func EgressTenantProxyKey(tenantID int64, proxyURL string) string {
 	if strings.TrimSpace(proxyURL) == "" {
 		return "direct"
 	}
-	return proxyURL
+	if tenantID <= 1 {
+		return sanitizeEgressKey(proxyURL)
+	}
+	return fmt.Sprintf("t%d|%s", tenantID, sanitizeEgressKey(proxyURL))
 }

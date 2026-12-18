@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"net/http"
+	"sync"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/murongg/SubLane/internal/accounts"
@@ -12,6 +13,7 @@ import (
 type claudeAntiBanHTTP struct {
 	accounts *accounts.Service
 	egress   *upstream.EgressGuard
+	tenantID int64
 }
 
 func (h *claudeAntiBanHTTP) register(router chi.Router) {
@@ -36,8 +38,8 @@ func (h *claudeAntiBanHTTP) workspaceEgressTargets(ctx context.Context, cfg acco
 				hasDirectClaude = true
 				continue
 			}
-			if fp, fpErr := h.accounts.Fingerprint(ctx, acc.ID); fpErr == nil {
-				if custom := fp.Profile.AllowedRegionList(); len(custom) > 0 {
+			if p, pErr := h.accounts.ClientProfileOf(ctx, acc.ID); pErr == nil {
+				if custom := p.AllowedRegionList(); len(custom) > 0 {
 					accountRegions[acc.ProxyID] = custom
 				}
 			}
@@ -52,7 +54,8 @@ func (h *claudeAntiBanHTTP) collectReports(ctx context.Context, cfg accounts.Cla
 		return results
 	}
 	proxies, accountRegions, hasDirectClaude := h.workspaceEgressTargets(ctx, cfg)
-	for _, p := range proxies {
+	var mu sync.Mutex
+	checkProxyItem := func(p accounts.Proxy) {
 		allowed := cfg.AllowedRegions
 		if custom, ok := accountRegions[p.ID]; ok {
 			allowed = custom
@@ -60,6 +63,7 @@ func (h *claudeAntiBanHTTP) collectReports(ctx context.Context, cfg accounts.Cla
 		proxyURL, pErr := h.accounts.ProxyURL(ctx, p.ID)
 		if pErr != nil || proxyURL == "" {
 			if probe {
+				mu.Lock()
 				results["proxy:"+p.ID] = upstream.EgressReport{
 					ProxyKey:        "proxy:" + p.ID,
 					ProxyID:         p.ID,
@@ -69,10 +73,11 @@ func (h *claudeAntiBanHTTP) collectReports(ctx context.Context, cfg accounts.Cla
 					Verdict:         "fatal",
 					Reason:          "proxy_unreachable",
 				}
+				mu.Unlock()
 			}
-			continue
+			return
 		}
-		key := upstream.EgressProxyKey(proxyURL)
+		key := upstream.EgressTenantProxyKey(h.tenantID, proxyURL)
 		var rep upstream.EgressReport
 		var ok bool
 		if probe {
@@ -84,13 +89,37 @@ func (h *claudeAntiBanHTTP) collectReports(ctx context.Context, cfg accounts.Cla
 		if ok {
 			rep.ProxyID = p.ID
 			rep.ProxyName = p.Name
+			mu.Lock()
 			results["proxy:"+p.ID] = rep
+			mu.Unlock()
 		}
 	}
-	// Only show/probe direct (VPS) egress if a Claude account runs without a proxy, or if no
-	// proxies exist in the workspace yet. When all Claude traffic uses dedicated proxy nodes,
-	// direct VPS egress is only used internally as the proxy-bypass control group.
-	if hasDirectClaude || len(proxies) == 0 {
+	if probe && len(proxies) > 1 {
+		sem := make(chan struct{}, 4)
+		var wg sync.WaitGroup
+		for _, p := range proxies {
+			wg.Add(1)
+			go func(item accounts.Proxy) {
+				defer wg.Done()
+				select {
+				case sem <- struct{}{}:
+					defer func() { <-sem }()
+				case <-ctx.Done():
+					return
+				}
+				checkProxyItem(item)
+			}(p)
+		}
+		wg.Wait()
+	} else {
+		for _, p := range proxies {
+			checkProxyItem(p)
+		}
+	}
+	// Only expose direct (VPS) egress when a Claude account runs without a proxy, or on the
+	// platform default workspace (#1) when no proxies exist yet (preventing non-default empty
+	// workspaces from probing and disclosing the host VPS public IP).
+	if hasDirectClaude || (len(proxies) == 0 && h.tenantID <= 1) {
 		var rep upstream.EgressReport
 		var ok bool
 		if probe {
@@ -165,7 +194,7 @@ func (h *claudeAntiBanHTTP) checkEgress(w http.ResponseWriter, r *http.Request) 
 			accountError(w, err)
 			return
 		}
-		key := upstream.EgressProxyKey(proxyURL)
+		key := upstream.EgressTenantProxyKey(h.tenantID, proxyURL)
 		rep := h.egress.Probe(r.Context(), key, proxyURL, cfg.AllowedRegions, cfg.BlockedRegions)
 		rep.ProxyID = input.ProxyID
 		if proxies, err := h.accounts.ListProxies(r.Context()); err == nil {

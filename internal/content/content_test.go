@@ -92,7 +92,7 @@ func TestConfigurationEncryptedRedactedAndAtomic(t *testing.T) {
 	if _, err = s.connection.ExecContext(ctx, "UPDATE tenants SET content_config=x'01' WHERE id=1"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.Check(ctx, []byte(`{"input":"safe"}`), 1<<20); !errors.Is(err, ErrUnavailable) {
+	if _, err = New(s.connection, s.vault, 1).Check(ctx, []byte(`{"input":"safe"}`), 1<<20); !errors.Is(err, ErrUnavailable) {
 		t.Fatal("corrupt policy passed", err)
 	}
 	if err = s.Verify(ctx); err == nil {

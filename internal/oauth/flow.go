@@ -174,11 +174,19 @@ func (f *Flow) Finish(ctx context.Context, session, state, callback string) (acc
 	if entry.provider == "claude" {
 		if guarded, ok := f.provider.(interface{ EgressGuard() *upstream.EgressGuard }); ok {
 			if guard := guarded.EgressGuard(); guard != nil {
-				if antiBan, cfgErr := f.accounts.ClaudeAntiBan(ctx); cfgErr == nil && antiBan.EgressGuardMode != "off" {
+				antiBan, cfgErr := f.accounts.ClaudeAntiBan(ctx)
+				if cfgErr != nil {
+					return accounts.Account{}, &upstream.ClaudeGuardError{
+						Status:  503,
+						Code:    "egress_blocked",
+						Message: "Upstream traffic blocked by egress guard: failed to load workspace policy.",
+					}
+				}
+				if antiBan.EgressGuardMode != "off" {
 					var profile accounts.ClientProfile
 					if entry.replaceID != "" {
-						if fp, fpErr := f.accounts.Fingerprint(ctx, entry.replaceID); fpErr == nil {
-							profile = fp.Profile
+						if p, pErr := f.accounts.ClientProfileOf(ctx, entry.replaceID); pErr == nil {
+							profile = p
 						}
 					}
 					if err := guard.EnsureFreshCheck(ctx, upstream.EgressProxyKey(address), address, antiBan, profile); err != nil {

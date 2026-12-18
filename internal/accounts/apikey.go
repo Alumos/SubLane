@@ -96,6 +96,9 @@ func normalizeBaseURL(value string) (string, error) {
 	if err != nil || u == nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Opaque != "" {
 		return "", ErrInput
 	}
+	if !ValidateOutboundHost(u.Hostname()) {
+		return "", ErrInput
+	}
 	for _, segment := range strings.Split(u.Path, "/") {
 		if segment == "." || segment == ".." || strings.ContainsAny(segment, "\\\x00\r\n") {
 			return "", ErrInput

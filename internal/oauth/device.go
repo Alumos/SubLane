@@ -37,7 +37,12 @@ func (f *Flow) beginDevice(ctx context.Context, session, state string, entry pen
 		return Authorization{}, err
 	}
 	f.mu.Lock()
-	defer f.mu.Unlock()
+	locked := true
+	defer func() {
+		if locked {
+			f.mu.Unlock()
+		}
+	}()
 	current, ok := f.pending[state]
 	if !ok || !current.expires.After(f.now()) {
 		delete(f.pending, state)
@@ -92,7 +97,12 @@ func (f *Flow) PollDevice(ctx context.Context, session, state string) (DeviceRes
 	f.mu.Unlock()
 	credential, err := f.exchangeDevice(ctx, entry)
 	f.mu.Lock()
-	defer f.mu.Unlock()
+	locked := true
+	defer func() {
+		if locked {
+			f.mu.Unlock()
+		}
+	}()
 	// Cancellation, expiry or a replacement login must win even after successful provider IO.
 	current, ok := f.pending[state]
 	if !ok || !current.expires.After(f.now()) {
@@ -125,6 +135,8 @@ func (f *Flow) PollDevice(ctx context.Context, session, state string) (DeviceRes
 	if credential.Kind() != entry.provider {
 		return DeviceResult{}, accounts.ErrIdentity
 	}
+	locked = false
+	f.mu.Unlock()
 	account, err := f.accounts.AuthorizeWithProxy(ctx, entry.name, credential, entry.replaceID, entry.proxyID)
 	if err != nil {
 		return DeviceResult{}, err

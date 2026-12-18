@@ -117,8 +117,8 @@ func (s *Service) Setup(ctx context.Context, username, password, workspaceName s
 	if err := s.acquire(ctx); err != nil {
 		return Session{}, err
 	}
-	defer func() { <-s.hashSlots }()
 	hash := hashPassword(password)
+	<-s.hashSlots
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Session{}, err
@@ -155,10 +155,6 @@ func (s *Service) LoginWithCode(ctx context.Context, username, password, code st
 	if !validCredentials(username, password, 128) {
 		return Session{}, ErrCredentials
 	}
-	if err := s.acquire(ctx); err != nil {
-		return Session{}, err
-	}
-	defer func() { <-s.hashSlots }()
 	user, err := s.queries.GetLoginUser(ctx, username)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return Session{}, err
@@ -168,8 +164,13 @@ func (s *Service) LoginWithCode(ctx context.Context, username, password, code st
 	if !found {
 		hash = s.dummyHash
 	}
+	if err := s.acquire(ctx); err != nil {
+		return Session{}, err
+	}
 	// Unknown usernames still perform the same KDF and return the same public error.
+	// Release the hash slot immediately after KDF so SQLite write contention never starves logins.
 	matches := verifyPassword(hash, password)
+	<-s.hashSlots
 	if !found || !matches {
 		return Session{}, ErrCredentials
 	}

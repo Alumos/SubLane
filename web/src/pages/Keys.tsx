@@ -1,7 +1,7 @@
 import { Pagination } from '@/components/Pagination'
 import { TableViewport } from '@/components/TableViewport'
 import { useTablePagination } from '@/lib/pagination'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   keepPreviousData,
   useQuery,
@@ -51,10 +51,24 @@ function KeyManager({ userID }: { userID: number }) {
   })
   syncPage(query.data?.page, query.isPlaceholderData)
   const [clock, setClock] = useState(() => Date.now())
+  const tickMs = useMemo(() => {
+    const data = query.data
+    if (!data) return 0
+    const serverNow = data.server_time
+    let hasExpiring = false
+    for (const item of data.keys) {
+      if (item.expires_at && item.expires_at > 0 && item.enabled) {
+        hasExpiring = true
+        if (item.expires_at - serverNow <= 86400) return 1000
+      }
+    }
+    return hasExpiring ? 60_000 : 0
+  }, [query.data])
   useEffect(() => {
-    const timer = window.setInterval(() => setClock(Date.now()), 1000)
+    if (!tickMs) return
+    const timer = window.setInterval(() => setClock(Date.now()), tickMs)
     return () => window.clearInterval(timer)
-  }, [])
+  }, [tickMs])
   const now = query.data
     ? query.data.server_time + Math.max(0, clock - query.dataUpdatedAt) / 1000
     : clock / 1000
@@ -67,15 +81,24 @@ function KeyManager({ userID }: { userID: number }) {
       client.invalidateQueries({ queryKey: ['model-availability', userID] }),
     ])
   }
-  const dates = new Intl.DateTimeFormat(i18n.resolvedLanguage ?? 'en', {
-    timeZone,
-    dateStyle: 'medium',
-  })
-  const compact = new Intl.NumberFormat('en-US', {
-    notation: 'compact',
-    maximumFractionDigits: 1,
-  })
-  const counts = new Intl.NumberFormat(i18n.resolvedLanguage ?? 'en')
+  const lang = i18n.resolvedLanguage ?? 'en'
+  const dates = useMemo(
+    () =>
+      new Intl.DateTimeFormat(lang, {
+        timeZone,
+        dateStyle: 'medium',
+      }),
+    [lang, timeZone],
+  )
+  const compact = useMemo(
+    () =>
+      new Intl.NumberFormat('en-US', {
+        notation: 'compact',
+        maximumFractionDigits: 1,
+      }),
+    [],
+  )
+  const counts = useMemo(() => new Intl.NumberFormat(lang), [lang])
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-6">
       <div className="flex flex-wrap items-start justify-between gap-4">

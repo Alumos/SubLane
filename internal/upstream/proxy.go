@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/murongg/SubLane/internal/accounts"
@@ -55,13 +56,21 @@ func (t *boundTransport) RoundTrip(request *http.Request) (*http.Response, error
 	return t.base.RoundTrip(request.Clone(ctx))
 }
 
-// proxyTransport keeps a separate connection pool per proxy. A request takes one
+// proxyTransport keeps a separate connection pool per proxy with LRU eviction. A request takes one
 // snapshot of the binding; an in-flight stream is never moved or replayed.
+const maxCachedProxyRoutes = 64
+
+type proxyRouteEntry struct {
+	key       string
+	transport *http.Transport
+	lastUsed  atomic.Int64
+}
+
 type proxyTransport struct {
 	base   http.RoundTripper
-	mu     sync.Mutex
-	routes map[string]*http.Transport
-	order  []string
+	mu     sync.RWMutex
+	routes map[string]*proxyRouteEntry
+	clock  atomic.Int64
 }
 
 func (t *proxyTransport) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -86,33 +95,55 @@ func (t *proxyTransport) RoundTrip(request *http.Request) (*http.Response, error
 	if fingerprint {
 		key = "tls|" + address
 	}
+	t.mu.RLock()
+	entry := t.routes[key]
+	t.mu.RUnlock()
+	if entry != nil {
+		entry.lastUsed.Store(t.clock.Add(1))
+		return entry.transport.RoundTrip(request)
+	}
+
 	t.mu.Lock()
 	if t.routes == nil {
-		t.routes = make(map[string]*http.Transport)
+		t.routes = make(map[string]*proxyRouteEntry)
 	}
-	transport := t.routes[key]
-	if transport == nil {
-		// Proxy edits can introduce new addresses indefinitely; retire the oldest
-		// idle pool without disturbing requests already using its transport.
-		if len(t.order) == 64 {
-			oldest := t.order[0]
-			t.order = t.order[1:]
-			t.routes[oldest].CloseIdleConnections()
-			delete(t.routes, oldest)
+	entry = t.routes[key]
+	if entry == nil {
+		// Evict the least-recently-used idle pool without disturbing active requests.
+		if len(t.routes) >= maxCachedProxyRoutes {
+			var oldestKey string
+			var oldestTick int64
+			first := true
+			for k, e := range t.routes {
+				lu := e.lastUsed.Load()
+				if first || lu < oldestTick {
+					oldestKey = k
+					oldestTick = lu
+					first = false
+				}
+			}
+			if oldestKey != "" {
+				t.routes[oldestKey].transport.CloseIdleConnections()
+				delete(t.routes, oldestKey)
+			}
 		}
 		if !real {
 			base = http.DefaultTransport.(*http.Transport)
 		}
+		var transport *http.Transport
 		if fingerprint {
 			transport = fingerprintTransport(base, u)
 		} else {
 			transport = cloneTransportWithProxy(base, u)
 		}
-		t.routes[key] = transport
-		t.order = append(t.order, key)
+		entry = &proxyRouteEntry{key: key, transport: transport}
+		entry.lastUsed.Store(t.clock.Add(1))
+		t.routes[key] = entry
+	} else {
+		entry.lastUsed.Store(t.clock.Add(1))
 	}
 	t.mu.Unlock()
-	return transport.RoundTrip(request)
+	return entry.transport.RoundTrip(request)
 }
 
 func cloneTransportWithProxy(base *http.Transport, u *url.URL) *http.Transport {
@@ -126,7 +157,7 @@ func cloneTransportWithProxy(base *http.Transport, u *url.URL) *http.Transport {
 			pw, _ := u.User.Password()
 			auth = &proxy.Auth{User: u.User.Username(), Password: pw}
 		}
-		dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+		dialer := &net.Dialer{Timeout: 12 * time.Second, KeepAlive: 30 * time.Second}
 		if socks, err := proxy.SOCKS5("tcp", u.Host, auth, dialer); err == nil {
 			if cd, ok := socks.(proxy.ContextDialer); ok {
 				transport.Proxy = nil
@@ -145,7 +176,7 @@ func (t *proxyTransport) CloseIdleConnections() {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	for _, transport := range t.routes {
-		transport.CloseIdleConnections()
+	for _, entry := range t.routes {
+		entry.transport.CloseIdleConnections()
 	}
 }

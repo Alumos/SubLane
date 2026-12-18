@@ -103,11 +103,12 @@ function VersionForm({
     0,
     value.retry_after_seconds - Math.floor(Math.max(0, now - updatedAt) / 1000),
   )
+  const cooling = cooldown > 0
   useEffect(() => {
-    if (!cooldown) return
+    if (!cooling) return
     const timer = window.setInterval(() => setNow(Date.now()), 1000)
     return () => window.clearInterval(timer)
-  }, [cooldown])
+  }, [cooling])
   const apply = async (data: VersionState) => {
     const previous = client.getQueryData<VersionState>(options.queryKey)
     client.setQueryData(options.queryKey, data)

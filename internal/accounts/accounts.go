@@ -60,8 +60,39 @@ type Service struct {
 	refreshes     map[string]refreshState
 	proxyResolver func(ctx context.Context, proxyID, rawAddress string) (string, error)
 	proxyRemover  func(ctx context.Context, proxyID string)
-	// Refresh and administrator mutations share one owner; no model stream holds this lock.
+	// Refresh and administrator mutations share one owner; no network IO holds this lock.
 	mu sync.Mutex
+
+	// In-memory cache for workspace ClaudeAntiBan config to avoid repeated DB queries on hot path.
+	antiBanMu     sync.RWMutex
+	antiBanLoaded bool
+	antiBanCache  ClaudeAntiBanConfig
+}
+
+var (
+	sharedAccountLocksMu sync.Mutex
+	sharedAccountLocks   = map[string]*sync.Mutex{}
+)
+
+func (s *Service) accountLock(id string) *sync.Mutex {
+	sharedAccountLocksMu.Lock()
+	defer sharedAccountLocksMu.Unlock()
+	mu := sharedAccountLocks[id]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		sharedAccountLocks[id] = mu
+	}
+	return mu
+}
+
+// ClientProfileOf reads an account's stored ClientProfile without acquiring the workspace mutex or
+// decrypting credentials, making it safe for hot-path egress region evaluation.
+func (s *Service) ClientProfileOf(ctx context.Context, id string) (ClientProfile, error) {
+	row, err := s.get(ctx, id)
+	if err != nil {
+		return ClientProfile{}, err
+	}
+	return decodeProfile(row.ClientProfile), nil
 }
 
 // SetProxyRuntime installs optional runtime hooks for resolving mihomo:// proxy nodes into local
@@ -443,6 +474,13 @@ func (s *Service) RecordUse(ctx context.Context, id, usedToken string, accepted 
 	row, err := s.get(ctx, id)
 	if err != nil {
 		return err
+	}
+	// Fast path: an already-ready account needs no decryption or DB write on successful use.
+	if accepted && (row.Status == "ready" || row.Status == "reauth_required") {
+		return nil
+	}
+	if !accepted && row.Status == "reauth_required" {
+		return nil
 	}
 	credential, err := s.decrypt(row)
 	if err != nil {

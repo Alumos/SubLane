@@ -140,15 +140,23 @@ func readJob(root *os.Root, name string, value *Job) error {
 }
 func (s *Service) Check(ctx context.Context, force bool) (State, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if !force && time.Since(s.attemptedAt) < time.Hour {
-		return s.view(), nil
+		view := s.view()
+		s.mu.Unlock()
+		return view, nil
 	}
 	if time.Since(s.attemptedAt) < time.Minute {
-		return s.view(), ErrCooldown
+		view := s.view()
+		s.mu.Unlock()
+		return view, ErrCooldown
 	}
 	s.attemptedAt = time.Now()
+	s.mu.Unlock()
+
 	latest, err := s.fetch(ctx)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.checkFailed = err != nil
 	if err != nil {
 		return s.view(), ErrCheck

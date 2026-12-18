@@ -117,10 +117,11 @@ export function importProxies(text: string) {
   )
 }
 
-export function checkProxy(id: string) {
+export function checkProxy(id: string, signal?: AbortSignal) {
   return request(`/api/proxies/${encodeURIComponent(id)}/check`, proxySchema, {
     method: 'POST',
     body: '{}',
+    signal,
   })
 }
 

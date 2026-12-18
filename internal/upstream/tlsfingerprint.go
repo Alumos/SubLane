@@ -60,9 +60,20 @@ func claudeCodeHello() *utls.ClientHelloSpec {
 }
 
 var (
-	fingerprintDialer  = &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+	fingerprintDialer  = &net.Dialer{Timeout: 12 * time.Second, KeepAlive: 30 * time.Second}
 	claudeSessionCache = utls.NewLRUClientSessionCache(64)
 )
+
+const connectTunnelTimeout = 15 * time.Second
+
+type bufferedConn struct {
+	net.Conn
+	r *bufio.Reader
+}
+
+func (c *bufferedConn) Read(p []byte) (int, error) {
+	return c.r.Read(p)
+}
 
 // dialFingerprinted opens addr directly or through the account's proxy, then performs the TLS
 // handshake itself. http.Transport cannot apply a custom handshake inside its own proxy tunnel, so
@@ -132,20 +143,27 @@ func tunnel(ctx context.Context, exit *url.URL, addr string) (net.Conn, error) {
 			}
 			conn = secured
 		}
-		if deadline, ok := ctx.Deadline(); ok {
-			_ = conn.SetDeadline(deadline)
+		deadline := time.Now().Add(connectTunnelTimeout)
+		if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+			deadline = ctxDeadline
 		}
+		_ = conn.SetDeadline(deadline)
+		stopWatch := context.AfterFunc(ctx, func() {
+			_ = conn.SetDeadline(time.Now())
+		})
 		request := &http.Request{Method: http.MethodConnect, URL: &url.URL{Opaque: addr}, Host: addr, Header: make(http.Header)}
 		if exit.User != nil {
 			password, _ := exit.User.Password()
 			request.Header.Set("Proxy-Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(exit.User.Username()+":"+password)))
 		}
 		if err := request.Write(conn); err != nil {
+			stopWatch()
 			conn.Close()
 			return nil, err
 		}
-		// The proxy sends nothing after its CONNECT response until the client speaks first.
-		response, err := http.ReadResponse(bufio.NewReader(conn), request)
+		br := bufio.NewReader(conn)
+		response, err := http.ReadResponse(br, request)
+		stopWatch()
 		if err != nil {
 			conn.Close()
 			return nil, err
@@ -155,7 +173,14 @@ func tunnel(ctx context.Context, exit *url.URL, addr string) (net.Conn, error) {
 			conn.Close()
 			return nil, fmt.Errorf("proxy CONNECT: %s", response.Status)
 		}
+		if ctx.Err() != nil {
+			conn.Close()
+			return nil, ctx.Err()
+		}
 		_ = conn.SetDeadline(time.Time{})
+		if br.Buffered() > 0 {
+			return &bufferedConn{Conn: conn, r: br}, nil
+		}
 		return conn, nil
 	}
 	return nil, ErrUpstream

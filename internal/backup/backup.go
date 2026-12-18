@@ -233,8 +233,29 @@ func verifyCredentials(ctx context.Context, connection *sql.DB, keyFile string) 
 	if err != nil {
 		return errors.New("backup credential key is missing or invalid")
 	}
-	if err := accounts.New(connection, cipher).Verify(ctx); err != nil {
-		return errors.New("backup account credentials cannot be decrypted")
+	tenantRows, err := connection.QueryContext(ctx, "SELECT id FROM tenants")
+	if err != nil {
+		return errors.New("backup workspace list cannot be read")
+	}
+	var tenantIDs []int64
+	for tenantRows.Next() {
+		var id int64
+		if err := tenantRows.Scan(&id); err != nil {
+			_ = tenantRows.Close()
+			return errors.New("backup workspace list cannot be read")
+		}
+		tenantIDs = append(tenantIDs, id)
+	}
+	if err := tenantRows.Close(); err != nil || tenantRows.Err() != nil {
+		return errors.New("backup workspace list cannot be read")
+	}
+	if len(tenantIDs) == 0 {
+		tenantIDs = []int64{1}
+	}
+	for _, tid := range tenantIDs {
+		if err := accounts.NewForTenant(connection, cipher, tid).Verify(ctx); err != nil {
+			return errors.New("backup account credentials cannot be decrypted")
+		}
 	}
 	if err := apikey.New(connection, cipher).Verify(ctx); err != nil {
 		return errors.New("backup API keys cannot be decrypted")

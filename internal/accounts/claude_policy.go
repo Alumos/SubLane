@@ -267,9 +267,18 @@ func (s *Service) claudeAntiBanSettingKey() string {
 
 // ClaudeAntiBan returns the workspace's Claude anti-ban configuration (or defaults if unset).
 func (s *Service) ClaudeAntiBan(ctx context.Context) (ClaudeAntiBanConfig, error) {
+	s.antiBanMu.RLock()
+	if s.antiBanLoaded {
+		cached := cloneClaudeAntiBanConfig(s.antiBanCache)
+		s.antiBanMu.RUnlock()
+		return cached, nil
+	}
+	s.antiBanMu.RUnlock()
+
 	def := DefaultClaudeAntiBanConfig()
 	raw, err := s.queries.GetClientVersionState(ctx, s.claudeAntiBanSettingKey())
 	if errors.Is(err, sql.ErrNoRows) {
+		s.storeAntiBanCache(def)
 		return def, nil
 	}
 	if err != nil {
@@ -277,13 +286,46 @@ func (s *Service) ClaudeAntiBan(ctx context.Context) (ClaudeAntiBanConfig, error
 	}
 	cfg := def
 	if json.Unmarshal([]byte(raw), &cfg) != nil {
+		s.storeAntiBanCache(def)
 		return def, nil
 	}
 	normalized, err := NormalizeClaudeAntiBanConfig(cfg)
 	if err != nil {
+		s.storeAntiBanCache(def)
 		return def, nil
 	}
+	s.storeAntiBanCache(normalized)
 	return normalized, nil
+}
+
+func cloneClaudeAntiBanConfig(in ClaudeAntiBanConfig) ClaudeAntiBanConfig {
+	out := in
+	if in.BlockedRegions != nil {
+		out.BlockedRegions = slices.Clone(in.BlockedRegions)
+	}
+	if in.AllowedRegions != nil {
+		out.AllowedRegions = slices.Clone(in.AllowedRegions)
+	}
+	if in.KeyPolicies != nil {
+		out.KeyPolicies = make(map[int64]string, len(in.KeyPolicies))
+		for k, v := range in.KeyPolicies {
+			out.KeyPolicies[k] = v
+		}
+	}
+	if in.ModelLimits != nil {
+		out.ModelLimits = make(map[string]ClaudeModelLimit, len(in.ModelLimits))
+		for k, v := range in.ModelLimits {
+			out.ModelLimits[k] = v
+		}
+	}
+	return out
+}
+
+func (s *Service) storeAntiBanCache(cfg ClaudeAntiBanConfig) {
+	s.antiBanMu.Lock()
+	s.antiBanCache = cloneClaudeAntiBanConfig(cfg)
+	s.antiBanLoaded = true
+	s.antiBanMu.Unlock()
 }
 
 // SetClaudeAntiBan validates and persists the workspace's Claude anti-ban policy.
@@ -335,6 +377,7 @@ func (s *Service) SetClaudeAntiBan(ctx context.Context, cfg ClaudeAntiBanConfig)
 	if err := tx.Commit(); err != nil {
 		return ClaudeAntiBanConfig{}, err
 	}
+	s.storeAntiBanCache(normalized)
 	return normalized, nil
 }
 
@@ -386,6 +429,7 @@ func (s *Service) ShareClaudeAccountDevice(ctx context.Context, accountID string
 	if err := tx.Commit(); err != nil {
 		return ClaudeAntiBanConfig{}, err
 	}
+	s.storeAntiBanCache(cfg)
 	return cfg, nil
 }
 

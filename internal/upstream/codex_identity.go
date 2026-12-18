@@ -212,7 +212,11 @@ func (b *peekedBody) Read(p []byte) (int, error) {
 		if b.err != nil {
 			return 0, b.err
 		}
-		chunk := <-b.chunks
+		chunk, ok := <-b.chunks
+		if !ok {
+			b.err = io.EOF
+			return 0, io.EOF
+		}
 		b.pending, b.err = chunk.data, chunk.err
 	}
 	n := copy(p, b.pending)
@@ -225,11 +229,26 @@ func (b *peekedBody) Close() error {
 	return b.body.Close()
 }
 
+func readBoundedLine(reader *bufio.Reader, maxLen int) ([]byte, error) {
+	var line []byte
+	for {
+		frag, err := reader.ReadSlice('\n')
+		if len(line)+len(frag) > maxLen {
+			return nil, ErrResponse
+		}
+		line = append(line, frag...)
+		if err != bufio.ErrBufferFull {
+			return line, err
+		}
+	}
+}
+
 func detectCodexOverload(response *http.Response) (*http.Response, bool) {
 	chunks, stop := make(chan streamChunk), make(chan struct{})
 	go func(reader *bufio.Reader) {
+		defer close(chunks)
 		for {
-			line, err := reader.ReadBytes('\n')
+			line, err := readBoundedLine(reader, MaxBody)
 			select {
 			case chunks <- streamChunk{line, err}:
 			case <-stop:

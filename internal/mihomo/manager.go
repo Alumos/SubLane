@@ -38,6 +38,39 @@ type Status struct {
 	LastError   string `json:"last_error,omitempty"`
 }
 
+type ringBuffer struct {
+	mu  sync.Mutex
+	buf []byte
+	max int
+}
+
+func newRingBuffer(max int) *ringBuffer {
+	return &ringBuffer{max: max}
+}
+
+func (r *ringBuffer) Write(p []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := len(p)
+	if n >= r.max {
+		r.buf = append(r.buf[:0], p[n-r.max:]...)
+		return n, nil
+	}
+	if len(r.buf)+n > r.max {
+		drop := len(r.buf) + n - r.max
+		copy(r.buf, r.buf[drop:])
+		r.buf = r.buf[:len(r.buf)-drop]
+	}
+	r.buf = append(r.buf, p...)
+	return n, nil
+}
+
+func (r *ringBuffer) String() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return string(r.buf)
+}
+
 type managedNode struct {
 	id         string
 	encoded    string
@@ -45,6 +78,8 @@ type managedNode struct {
 	localPort  int
 	proxyName  string
 	listenName string
+	socksUser  string
+	socksPass  string
 }
 
 // Manager supervises a single local meowx-core (mihomo) child process that exposes one dedicated
@@ -153,14 +188,19 @@ func (m *Manager) EnsureNode(ctx context.Context, proxyID, encodedURI string) (s
 		return "", ErrBinaryNotFound
 	}
 	if proxyID == "" {
-		proxyID = fmt.Sprintf("adhoc_%d", len(m.nodes)+1)
+		// Reuse a single bounded slot for ad-hoc probes instead of leaking ports indefinitely.
+		proxyID = "adhoc_probe"
 	}
 	if existing, ok := m.nodes[proxyID]; ok && existing.encoded == encodedURI && m.running {
-		return fmt.Sprintf("socks5h://127.0.0.1:%d", existing.localPort), nil
+		return existing.localURL(), nil
 	}
+	prev, hadPrev := m.nodes[proxyID]
 	port := 0
-	if existing, ok := m.nodes[proxyID]; ok {
-		port = existing.localPort
+	socksUser, socksPass := "", ""
+	if hadPrev {
+		port = prev.localPort
+		socksUser = prev.socksUser
+		socksPass = prev.socksPass
 	}
 	if port == 0 {
 		p, err := allocLoopbackPort()
@@ -169,21 +209,42 @@ func (m *Manager) EnsureNode(ctx context.Context, proxyID, encodedURI string) (s
 		}
 		port = p
 	}
+	if socksUser == "" || socksPass == "" {
+		rawCred := make([]byte, 24)
+		_, _ = rand.Read(rawCred)
+		socksUser = "u" + hex.EncodeToString(rawCred[:8])
+		socksPass = hex.EncodeToString(rawCred[8:])
+	}
 	safeName := sanitizeNodeID(proxyID)
-	m.nodes[proxyID] = &managedNode{
+	nextNode := &managedNode{
 		id:         proxyID,
 		encoded:    encodedURI,
 		proxyMap:   node.Config,
 		localPort:  port,
 		proxyName:  "node_" + safeName,
 		listenName: "in_" + safeName,
+		socksUser:  socksUser,
+		socksPass:  socksPass,
 	}
+	m.nodes[proxyID] = nextNode
 	if err := m.syncLocked(ctx); err != nil {
+		if hadPrev {
+			m.nodes[proxyID] = prev
+		} else {
+			delete(m.nodes, proxyID)
+		}
 		m.lastError = err.Error()
 		return "", err
 	}
 	m.lastError = ""
-	return fmt.Sprintf("socks5h://127.0.0.1:%d", port), nil
+	return nextNode.localURL(), nil
+}
+
+func (n *managedNode) localURL() string {
+	if n.socksUser != "" && n.socksPass != "" {
+		return fmt.Sprintf("socks5h://%s:%s@127.0.0.1:%d", n.socksUser, n.socksPass, n.localPort)
+	}
+	return fmt.Sprintf("socks5h://127.0.0.1:%d", n.localPort)
 }
 
 // RemoveNode unregisters a deleted proxy node and hot-reloads the kernel if running.
@@ -295,20 +356,24 @@ func (m *Manager) renderConfigYAML() ([]byte, error) {
 	listeners := make([]map[string]any, 0, len(ids))
 	for _, id := range ids {
 		n := m.nodes[id]
-		pm := make(map[string]any, len(n.proxyMap)+1)
-		for k, v := range n.proxyMap {
-			pm[k] = v
-		}
+		pm := sanitizeProxyConfig(n.proxyMap)
 		pm["name"] = n.proxyName
 		proxies = append(proxies, pm)
-		listeners = append(listeners, map[string]any{
+		listener := map[string]any{
 			"name":   n.listenName,
 			"type":   "socks",
 			"port":   n.localPort,
 			"listen": "127.0.0.1",
 			"proxy":  n.proxyName,
 			"udp":    true,
-		})
+		}
+		if n.socksUser != "" && n.socksPass != "" {
+			listener["users"] = []map[string]string{{
+				"username": n.socksUser,
+				"password": n.socksPass,
+			}}
+		}
+		listeners = append(listeners, listener)
 	}
 	doc := map[string]any{
 		"mixed-port":          0,
@@ -340,8 +405,8 @@ func (m *Manager) startLocked(ctx context.Context) error {
 	}
 	procCtx, cancel := context.WithCancel(baseCtx)
 	cmd := exec.CommandContext(procCtx, m.binPath, "-d", m.workDir, "-f", m.configPath)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	stderr := newRingBuffer(16 << 10)
+	cmd.Stderr = stderr
 	if err := cmd.Start(); err != nil {
 		cancel()
 		return fmt.Errorf("%w: %v", ErrKernelFailed, err)
@@ -354,12 +419,14 @@ func (m *Manager) startLocked(ctx context.Context) error {
 
 	go func() {
 		_ = cmd.Wait()
+		// Close exited BEFORE acquiring m.mu so stopLocked()/startLocked() waiting on <-exited
+		// while holding m.mu can never deadlock (AB-BA inversion).
+		close(exited)
 		m.mu.Lock()
 		if m.cmd == cmd {
 			m.running = false
 		}
 		m.mu.Unlock()
-		close(exited)
 	}()
 
 	// Wait up to 5 seconds for external-controller readiness.
