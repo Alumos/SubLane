@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -51,6 +52,9 @@ func claudeCodeHello() *utls.ClientHelloSpec {
 			&utls.KeyShareExtension{KeyShares: []utls.KeyShare{{Group: utls.X25519}}},
 			&utls.PSKKeyExchangeModesExtension{Modes: []uint8{utls.PskModeDHE}},
 			&utls.SupportedVersionsExtension{Versions: []uint16{utls.VersionTLS13, utls.VersionTLS12}},
+			// RFC 8446 requires pre_shared_key to be the final extension; OmitEmptyPsk omits it
+			// on cold handshakes so the initial Node 24 JA3 stays identical while enabling TLS 1.3 resumption.
+			&utls.UtlsPreSharedKeyExtension{},
 		},
 	}
 }
@@ -64,6 +68,10 @@ var (
 // handshake itself. http.Transport cannot apply a custom handshake inside its own proxy tunnel, so
 // the tunnel (HTTP CONNECT or SOCKS5) is established here too.
 func dialFingerprinted(ctx context.Context, exit *url.URL, addr string) (net.Conn, error) {
+	return dialFingerprintedWith(ctx, exit, addr, claudeSessionCache, nil)
+}
+
+func dialFingerprintedWith(ctx context.Context, exit *url.URL, addr string, cache utls.ClientSessionCache, roots *x509.CertPool) (net.Conn, error) {
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
 		return nil, err
@@ -73,9 +81,12 @@ func dialFingerprinted(ctx context.Context, exit *url.URL, addr string) (net.Con
 		return nil, err
 	}
 	client := utls.UClient(conn, &utls.Config{
-		ServerName:         host,
-		NextProtos:         []string{"http/1.1"},
-		ClientSessionCache: claudeSessionCache,
+		ServerName:                         host,
+		NextProtos:                         []string{"http/1.1"},
+		ClientSessionCache:                 cache,
+		OmitEmptyPsk:                       true,
+		PreferSkipResumptionOnNilExtension: true,
+		RootCAs:                            roots,
 	}, utls.HelloCustom)
 	if err := client.ApplyPreset(claudeCodeHello()); err != nil {
 		conn.Close()
@@ -150,14 +161,16 @@ func tunnel(ctx context.Context, exit *url.URL, addr string) (net.Conn, error) {
 	return nil, ErrUpstream
 }
 
-// fingerprintTransport clones base so each fingerprinted route keeps its own HTTP/1.1 pool.
+// fingerprintTransport clones base so each fingerprinted route keeps its own HTTP/1.1 pool and
+// TLS session cache (preventing session ticket correlation across distinct proxy exits).
 func fingerprintTransport(base *http.Transport, exit *url.URL) *http.Transport {
 	transport := base.Clone()
 	transport.Proxy = nil
 	transport.ForceAttemptHTTP2 = false
 	transport.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
+	cache := utls.NewLRUClientSessionCache(64)
 	transport.DialTLSContext = func(ctx context.Context, _, addr string) (net.Conn, error) {
-		return dialFingerprinted(ctx, exit, addr)
+		return dialFingerprintedWith(ctx, exit, addr, cache, nil)
 	}
 	return transport
 }
