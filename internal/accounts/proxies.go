@@ -68,6 +68,9 @@ func parseProxy(address string) (*url.URL, error) {
 	if err != nil || u == nil || (u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "socks5" && u.Scheme != "socks5h") || u.Hostname() == "" || u.Port() == "" || u.Opaque != "" || u.Path != "" || u.RawPath != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
 		return nil, ErrProxyInput
 	}
+	if !ValidateOutboundHost(u.Hostname()) {
+		return nil, ErrProxyInput
+	}
 	port, err := strconv.Atoi(u.Port())
 	if err != nil || port < 1 || port > 65535 {
 		return nil, ErrProxyInput
@@ -596,9 +599,18 @@ func (s *Service) DeleteFailedProxies(ctx context.Context) (int64, error) {
 	}
 	defer tx.Rollback()
 	q := s.queries.WithTx(tx)
+	cutoff := s.now().Add(-30 * time.Minute).Unix()
+	var prunedIDs []string
+	if rows, listErr := q.ListProxies(ctx, s.tenantID); listErr == nil {
+		for _, row := range rows {
+			if row.CheckedAt >= cutoff && row.Reachable == 0 && row.CheckError == "connection_failed" && row.AccountCount == 0 {
+				prunedIDs = append(prunedIDs, row.ID)
+			}
+		}
+	}
 	// Only recent connection failures are decisive. Lookup failures and bound
 	// accounts must remain available for manual review.
-	n, err := q.DeleteFailedProxies(ctx, db.DeleteFailedProxiesParams{TenantID: s.tenantID, CheckedSince: s.now().Add(-30 * time.Minute).Unix()})
+	n, err := q.DeleteFailedProxies(ctx, db.DeleteFailedProxiesParams{TenantID: s.tenantID, CheckedSince: cutoff})
 	if err != nil {
 		return 0, err
 	}
@@ -609,6 +621,12 @@ func (s *Service) DeleteFailedProxies(ctx context.Context) (int64, error) {
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, err
+	}
+	for _, id := range prunedIDs {
+		s.deleteProxyAIExits(ctx, id)
+		if s.proxyRemover != nil {
+			s.proxyRemover(ctx, id)
+		}
 	}
 	return n, nil
 }

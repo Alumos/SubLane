@@ -219,6 +219,7 @@ ALTER TABLE accounts DROP COLUMN client_profile;
 ALTER TABLE account_groups DROP COLUMN quota_failover;
 ALTER TABLE account_affinity DROP COLUMN foreign_state;
 DROP INDEX account_groups_active_name;
+DROP INDEX IF EXISTS account_affinity_derived_expiry;
 ALTER TABLE allocation_entries DROP COLUMN image_input_tokens;
 ALTER TABLE account_affinity DROP COLUMN derived;
 ALTER TABLE account_groups DROP COLUMN session_sticky;

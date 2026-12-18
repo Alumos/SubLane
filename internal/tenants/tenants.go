@@ -452,6 +452,15 @@ func (s *Service) addMember(ctx context.Context, actorID, tenantID, userID int64
 		if exists {
 			return MemberSummary{}, ErrAlreadyMember
 		}
+	} else {
+		// Prevent a peer admin from overwriting or demoting another admin via AddMember(user_id).
+		if existing, err := q.GetTenantMember(ctx, storageDB.GetTenantMemberParams{TenantID: tenantID, UserID: userID}); err == nil && existing.RemovedAt == nil {
+			if existing.Role == string(RoleAdmin) && actorRole != RoleOwner {
+				return MemberSummary{}, ErrForbidden
+			}
+		} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return MemberSummary{}, err
+		}
 	}
 	now := time.Now().Unix()
 	// Rejoining resets membership settings; grants and revoked keys stay cleared, and accounting retains the user ID.
@@ -488,11 +497,17 @@ func (s *Service) SetMemberRole(ctx context.Context, actorID, tenantID, userID i
 	}
 	defer tx.Rollback()
 	q := storageDB.New(tx)
-	allowed, err := q.CanManageTenant(ctx, storageDB.CanManageTenantParams{TenantID: tenantID, ActorID: actorID})
+	var actorRole Role
+	err = tx.QueryRowContext(ctx, `SELECT m.role FROM memberships m
+		JOIN tenants t ON t.id=m.tenant_id JOIN users u ON u.id=m.user_id
+		WHERE m.tenant_id=? AND m.user_id=? AND t.status='active' AND m.enabled=1 AND u.enabled=1`, tenantID, actorID).Scan(&actorRole)
+	if errors.Is(err, sql.ErrNoRows) {
+		return MemberSummary{}, ErrForbidden
+	}
 	if err != nil {
 		return MemberSummary{}, err
 	}
-	if !allowed {
+	if actorRole != RoleOwner && actorRole != RoleAdmin {
 		return MemberSummary{}, ErrForbidden
 	}
 	current, err := q.GetTenantMember(ctx, storageDB.GetTenantMemberParams{TenantID: tenantID, UserID: userID})
@@ -505,7 +520,7 @@ func (s *Service) SetMemberRole(ctx context.Context, actorID, tenantID, userID i
 	if current.RemovedAt != nil {
 		return MemberSummary{}, ErrNotFound
 	}
-	if current.Role == string(RoleOwner) {
+	if current.Role == string(RoleOwner) || (current.Role == string(RoleAdmin) && actorRole != RoleOwner) {
 		return MemberSummary{}, ErrForbidden
 	}
 	if role == RoleAdmin && (current.Enabled != 1 || !current.UserEnabled) {

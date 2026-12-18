@@ -18,7 +18,20 @@ export function Invite() {
   const href = useRouterState({ select: (state) => state.location.href })
   const url = new URL(href, window.location.origin)
   const workspace = Number(url.searchParams.get('workspace'))
-  const token = url.hash.slice(1)
+  const hashToken = url.hash.slice(1)
+  const [token, setToken] = useState(hashToken)
+  useEffect(() => {
+    if (hashToken) {
+      setToken(hashToken)
+      if (window.location.hash) {
+        window.history.replaceState(
+          null,
+          '',
+          `${window.location.pathname}${window.location.search}`,
+        )
+      }
+    }
+  }, [hashToken])
   const validLink =
     Number.isSafeInteger(workspace) &&
     workspace > 0 &&

@@ -263,3 +263,40 @@ func TestRenameAndDeleteWorkspaceCascade(t *testing.T) {
 		t.Fatalf("workspace 1 damaged after deleting workspace %d: %+v err=%v", ws.ID, list1, err)
 	}
 }
+
+func TestPeerAdminCannotDemoteAnotherAdmin(t *testing.T) {
+	ctx := context.Background()
+	connection, err := storage.Open(ctx, filepath.Join(t.TempDir(), "peer-admin.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	for _, id := range []int64{2, 3, 4} {
+		if _, err := connection.ExecContext(ctx,
+			"INSERT INTO users(id,username,role,password_hash,enabled,created_at) VALUES(?,?,'member','synthetic-hash',1,1)",
+			id, "user-"+strconv.FormatInt(id, 10)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	service := New(connection)
+	ws, err := service.Create(ctx, 2, "Team")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.AddMember(ctx, 2, ws.ID, 3, RoleAdmin); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.AddMember(ctx, 2, ws.ID, 4, RoleAdmin); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.SetMemberRole(ctx, 3, ws.ID, 4, RoleMember); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("peer admin demoted another admin via SetMemberRole: %v", err)
+	}
+	if err := service.AddMember(ctx, 3, ws.ID, 4, RoleMember); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("peer admin demoted another admin via AddMember: %v", err)
+	}
+	// Owner can still demote an admin.
+	if _, err := service.SetMemberRole(ctx, 2, ws.ID, 4, RoleMember); err != nil {
+		t.Fatalf("owner should be able to demote admin: %v", err)
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/murongg/SubLane/internal/accounts"
@@ -35,11 +36,18 @@ import (
 )
 
 type tenantRuntime struct {
-	handler  http.Handler
-	gateway  *gateway.Service
-	active   int
-	lastUsed time.Time
-	evicted  bool
+	handler      http.Handler
+	gateway      *gateway.Service
+	active       atomic.Int64
+	lastUsedNano atomic.Int64
+	evicted      atomic.Bool
+	closeOnce    sync.Once
+}
+
+func (t *tenantRuntime) close() {
+	t.closeOnce.Do(func() {
+		t.gateway.Close()
+	})
 }
 
 func (r *tenantRegistry) Capacity(ctx context.Context, id int64) ([]capacity.Pool, error) {
@@ -72,8 +80,9 @@ const runtimeIdleTimeout = 5 * time.Minute
 
 type tenantRegistry struct {
 	metrics           *metrics.Collector
-	mu                sync.Mutex
+	mu                sync.RWMutex
 	runtimes          map[int64]*tenantRuntime
+	creating          map[int64]chan struct{}
 	ctx               context.Context
 	db                *sql.DB
 	vault             *vault.Vault
@@ -126,19 +135,78 @@ func (r *tenantRegistry) clock() time.Time {
 }
 
 func (r *tenantRegistry) acquire(id int64) *tenantRuntime {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.closed {
-		return nil
-	}
-	if runtime, ok := r.runtimes[id]; ok {
-		runtime.active++
+	for {
+		// Fast path: RLock only so concurrent requests never serialize on a global mutex.
+		r.mu.RLock()
+		if r.closed {
+			r.mu.RUnlock()
+			return nil
+		}
+		if runtime, ok := r.runtimes[id]; ok {
+			runtime.active.Add(1)
+			r.mu.RUnlock()
+			return runtime
+		}
+		wait := r.creating[id]
+		r.mu.RUnlock()
+
+		if wait != nil {
+			<-wait
+			continue
+		}
+
+		// Cold path: claim single-flight creation for this tenant ID, then construct outside the lock.
+		r.mu.Lock()
+		if r.closed {
+			r.mu.Unlock()
+			return nil
+		}
+		if runtime, ok := r.runtimes[id]; ok {
+			runtime.active.Add(1)
+			r.mu.Unlock()
+			return runtime
+		}
+		if wait = r.creating[id]; wait != nil {
+			r.mu.Unlock()
+			<-wait
+			continue
+		}
+		if r.loginLimiter == nil {
+			r.loginLimiter = server.NewLoginLimiter()
+			r.enrollmentLimiter = server.NewLoginLimiter()
+		}
+		loginLimiter := r.loginLimiter
+		enrollmentLimiter := r.enrollmentLimiter
+		resetCredits := r.resetCredits
+		if r.creating == nil {
+			r.creating = make(map[int64]chan struct{})
+		}
+		done := make(chan struct{})
+		r.creating[id] = done
+		r.mu.Unlock()
+
+		runtime := r.buildRuntime(id, loginLimiter, enrollmentLimiter, resetCredits)
+
+		r.mu.Lock()
+		delete(r.creating, id)
+		close(done)
+		if r.closed {
+			r.mu.Unlock()
+			runtime.gateway.Close()
+			return nil
+		}
+		if r.runtimes == nil {
+			r.runtimes = make(map[int64]*tenantRuntime)
+		}
+		runtime.active.Store(1)
+		runtime.lastUsedNano.Store(r.clock().UnixNano())
+		r.runtimes[id] = runtime
+		r.mu.Unlock()
 		return runtime
 	}
-	if r.loginLimiter == nil {
-		r.loginLimiter = server.NewLoginLimiter()
-		r.enrollmentLimiter = server.NewLoginLimiter()
-	}
+}
+
+func (r *tenantRegistry) buildRuntime(id int64, loginLimiter, enrollmentLimiter *server.LoginLimiter, resetCredits *resets.Service) *tenantRuntime {
 	accountService := accounts.NewForTenant(r.db, r.vault, id)
 	if r.mihomo != nil {
 		accountService.SetProxyRuntime(r.mihomo.Resolve, r.mihomo.RemoveNode)
@@ -166,28 +234,20 @@ func (r *tenantRegistry) acquire(id int64) *tenantRuntime {
 		Alerts:  r.alerts,
 		Content: rules,
 		Keys:    apikey.NewForTenant(r.db, r.vault, id), Accounts: accountService,
-		OAuth: oauth.New(accountService, r.provider), Gateway: forwarding, Pricing: r.pricing, ResetCredits: r.resetCredits,
+		OAuth: oauth.New(accountService, r.provider), Gateway: forwarding, Pricing: r.pricing, ResetCredits: resetCredits,
 		Groups: groups.NewForTenant(r.db, id), Tenants: r.tenants, TenantID: id,
-		PublicURL: r.publicURL, TrustedProxies: r.trustedProxies, LoginLimiter: r.loginLimiter, EnrollmentLimiter: r.enrollmentLimiter,
+		PublicURL: r.publicURL, TrustedProxies: r.trustedProxies, LoginLimiter: loginLimiter, EnrollmentLimiter: enrollmentLimiter,
 		CodexVersions: codexVersions, GrokVersions: grokVersions, ClaudeVersions: claudeVersions, TimeZone: r.timeZone,
 		Turnstile: r.turnstile, Updates: r.updates, Egress: r.provider.EgressGuard(), Mihomo: r.mihomo,
 	})
-	if r.runtimes == nil {
-		r.runtimes = make(map[int64]*tenantRuntime)
-	}
-	runtime := &tenantRuntime{handler: handler, gateway: forwarding, active: 1, lastUsed: r.clock()}
-	r.runtimes[id] = runtime
-	return runtime
+	return &tenantRuntime{handler: handler, gateway: forwarding}
 }
 
 func (r *tenantRegistry) release(runtime *tenantRuntime) {
-	r.mu.Lock()
-	runtime.active--
-	runtime.lastUsed = r.clock()
-	shouldClose := runtime.evicted && runtime.active == 0
-	r.mu.Unlock()
-	if shouldClose {
-		runtime.gateway.Close()
+	runtime.lastUsedNano.Store(r.clock().UnixNano())
+	remaining := runtime.active.Add(-1)
+	if remaining == 0 && runtime.evicted.Load() {
+		runtime.close()
 	}
 }
 
@@ -198,14 +258,14 @@ func (r *tenantRegistry) Evict(ctx context.Context, id int64, proxyIDs []string)
 	var closeNow *tenantRuntime
 	if runtime != nil {
 		delete(r.runtimes, id)
-		runtime.evicted = true
-		if runtime.active == 0 {
+		runtime.evicted.Store(true)
+		if runtime.active.Load() == 0 {
 			closeNow = runtime
 		}
 	}
 	r.mu.Unlock()
 	if closeNow != nil {
-		closeNow.gateway.Close()
+		closeNow.close()
 	}
 	if r.mihomo != nil {
 		for _, pid := range proxyIDs {
@@ -255,17 +315,18 @@ func (r *tenantRegistry) reapIdle() {
 		r.mu.Unlock()
 		return
 	}
-	cutoff := r.clock().Add(-runtimeIdleTimeout)
+	cutoff := r.clock().Add(-runtimeIdleTimeout).UnixNano()
 	var retired []*tenantRuntime
 	for id, runtime := range r.runtimes {
-		if runtime.active == 0 && !runtime.lastUsed.After(cutoff) {
+		if runtime.active.Load() == 0 && runtime.lastUsedNano.Load() <= cutoff {
 			delete(r.runtimes, id)
+			runtime.evicted.Store(true)
 			retired = append(retired, runtime)
 		}
 	}
 	r.mu.Unlock()
 	for _, runtime := range retired {
-		runtime.gateway.Close()
+		runtime.close()
 	}
 }
 
@@ -290,17 +351,17 @@ func (r *tenantRegistry) Close() {
 		<-done
 	}
 	for _, runtime := range runtimes {
-		runtime.gateway.Close()
+		runtime.close()
 	}
 }
 
 func (r *tenantRegistry) Pressure() (inFlight, queued int64) {
-	r.mu.Lock()
+	r.mu.RLock()
 	runtimes := make([]*tenantRuntime, 0, len(r.runtimes))
 	for _, runtime := range r.runtimes {
 		runtimes = append(runtimes, runtime)
 	}
-	r.mu.Unlock()
+	r.mu.RUnlock()
 	for _, runtime := range runtimes {
 		active, waiting := runtime.gateway.Pressure()
 		inFlight += active

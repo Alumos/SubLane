@@ -78,6 +78,7 @@ func New(o Options) http.Handler {
 		middleware.SetHeader("X-Content-Type-Options", "nosniff"),
 		middleware.SetHeader("Referrer-Policy", "same-origin"),
 		middleware.SetHeader("X-Frame-Options", "DENY"),
+		securityHeadersMiddleware(o.PublicURL),
 	)
 	routeErrors(router)
 	tenantID := o.TenantID
@@ -181,7 +182,7 @@ func New(o Options) http.Handler {
 			prices.NotFound(requireAdminRole(http.HandlerFunc(notFound)).ServeHTTP)
 			handler := &pricingHTTP{service: o.Pricing}
 			prices.Get("/", handler.catalog)
-			prices.With(login.requireOrigin).Post("/refresh", handler.refresh)
+			prices.With(requireAdminRole).Post("/refresh", handler.refresh)
 		})
 		api.Route("/connection", func(common chi.Router) {
 			routeErrors(common)
@@ -268,7 +269,7 @@ func New(o Options) http.Handler {
 			settings.Use(requirePlatformAdmin(tenantID))
 			(&versionHTTP{service: o.ClaudeVersions, provider: versions.Claude}).register(settings)
 		})
-		management.Route("/settings/claude-antiban", (&claudeAntiBanHTTP{accounts: o.Accounts, egress: o.Egress}).register)
+		management.Route("/settings/claude-antiban", (&claudeAntiBanHTTP{accounts: o.Accounts, egress: o.Egress, tenantID: tenantID}).register)
 		management.Route("/settings/turnstile", func(settings chi.Router) {
 			settings.Use(requirePlatformAdmin(tenantID))
 			(&turnstileHTTP{service: o.Turnstile}).register(settings)
@@ -279,7 +280,7 @@ func New(o Options) http.Handler {
 		})
 		management.Route("/accounts", accountManagement.register)
 		management.Route("/channels", (&channelHTTP{service: channels.New(o.Accounts), resources: o.Accounts, gateway: o.Gateway}).register)
-		management.Route("/proxies", (&proxyHTTP{service: o.Accounts, check: o.ProxyCheck, egress: o.Egress, mihomo: o.Mihomo}).register)
+		management.Route("/proxies", (&proxyHTTP{service: o.Accounts, check: o.ProxyCheck, egress: o.Egress, mihomo: o.Mihomo, tenantID: tenantID}).register)
 		management.Get("/requests", accountManagement.requests)
 		management.Get("/requests/filters", accountManagement.requestFilters)
 		management.Route("/allocations", allocationManagement.register)
@@ -311,6 +312,21 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(value)
+}
+
+const contentSecurityPolicy = "default-src 'self'; script-src 'self' https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; frame-ancestors 'none'; base-uri 'self'; object-src 'none'"
+
+func securityHeadersMiddleware(publicURL string) func(http.Handler) http.Handler {
+	forceHSTS := strings.HasPrefix(strings.ToLower(strings.TrimSpace(publicURL)), "https://")
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Security-Policy", contentSecurityPolicy)
+			if forceHSTS || r.TLS != nil {
+				w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
 }
 
 func assets(files fs.FS) http.Handler {

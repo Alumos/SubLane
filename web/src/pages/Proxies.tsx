@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Check,
@@ -68,28 +68,36 @@ export function Proxies() {
     },
   })
   const check = useMutation({
-    mutationFn: checkProxy,
+    mutationFn: (id: string) => checkProxy(id),
     onSuccess: () => client.invalidateQueries({ queryKey: ['proxies'] }),
   })
+  const checkAllAbort = useRef<AbortController | null>(null)
+  useEffect(() => () => checkAllAbort.current?.abort(), [])
   const checkAll = useMutation({
     mutationFn: async (ids: string[]) => {
+      checkAllAbort.current?.abort()
+      const controller = new AbortController()
+      checkAllAbort.current = controller
       let next = 0
       let done = 0
       const result = { total: ids.length, connected: 0, failed: 0, errors: 0 }
       setBulkProgress({ done: 0, total: ids.length })
       const worker = async () => {
-        while (next < ids.length) {
+        while (next < ids.length && !controller.signal.aborted) {
           const id = ids[next++]
           try {
-            const proxy = await checkProxy(id)
+            const proxy = await checkProxy(id, controller.signal)
             if (proxy.reachable) result.connected++
             else if (proxy.check_error === 'connection_failed') result.failed++
             else result.errors++
           } catch {
+            if (controller.signal.aborted) return
             result.errors++
           }
           done++
-          setBulkProgress({ done, total: ids.length })
+          if (!controller.signal.aborted) {
+            setBulkProgress({ done, total: ids.length })
+          }
         }
       }
       await Promise.all(
@@ -98,6 +106,7 @@ export function Proxies() {
       return result
     },
     onSuccess: async (result) => {
+      if (checkAllAbort.current?.signal.aborted) return
       setBulkResult(result)
       setBulkProgress(null)
       await client.invalidateQueries({ queryKey: ['proxies'] })

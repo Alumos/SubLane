@@ -12,10 +12,11 @@ import (
 )
 
 type proxyHTTP struct {
-	service *accounts.Service
-	check   func(context.Context, string) (upstream.ProxyCheck, error)
-	egress  *upstream.EgressGuard
-	mihomo  *mihomo.Manager
+	service  *accounts.Service
+	check    func(context.Context, string) (upstream.ProxyCheck, error)
+	egress   *upstream.EgressGuard
+	mihomo   *mihomo.Manager
+	tenantID int64
 }
 
 func (h *proxyHTTP) register(router chi.Router) {
@@ -145,8 +146,9 @@ func (h *proxyHTTP) checkOne(w http.ResponseWriter, r *http.Request) {
 				Colo: claudeExit.Colo,
 				Warp: claudeExit.Warp,
 			}
-			h.egress.RecordReport(upstream.EgressProxyKey(address), upstream.EgressReport{
-				ProxyKey:        upstream.EgressProxyKey(address),
+			egressKey := upstream.EgressTenantProxyKey(h.tenantID, address)
+			h.egress.RecordReport(egressKey, upstream.EgressReport{
+				ProxyKey:        egressKey,
 				ProxyID:         id,
 				ProxyConfigured: true,
 				Proxied:         trace,

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -100,9 +101,11 @@ func NewWithOptions(opts Options) *Client {
 	transport := opts.Transport
 	if transport == nil {
 		base := http.DefaultTransport.(*http.Transport).Clone()
+		base.DialContext = (&net.Dialer{Timeout: 12 * time.Second, KeepAlive: 30 * time.Second}).DialContext
 		base.ResponseHeaderTimeout = 20 * time.Second
-		base.MaxIdleConns = 16
-		base.MaxIdleConnsPerHost = 8
+		base.MaxIdleConns = 128
+		base.MaxIdleConnsPerHost = 32
+		base.IdleConnTimeout = 90 * time.Second
 		transport = base
 	}
 	inferenceTransport := transport

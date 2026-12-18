@@ -302,14 +302,18 @@ func (s *Service) Check(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	remaining := 10
+	remaining := 20
 	for _, row := range rows {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := s.checkWorkspace(ctx, row.ID, &remaining); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		// Cap per-workspace deliveries per tick so one noisy/slow workspace cannot starve others.
+		budget := min(remaining, 4)
+		if err := s.checkWorkspace(ctx, row.ID, &budget); err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
+		used := min(remaining, 4) - budget
+		remaining = max(0, remaining-used)
 	}
 	return nil
 }

@@ -82,7 +82,7 @@ type Service struct {
 	queries    *db.Queries
 	vault      *vault.Vault
 	tenantID   int64
-	mu         sync.Mutex
+	mu         sync.RWMutex
 	encrypted  []byte
 	cached     *policy
 }
@@ -191,8 +191,19 @@ func (s *Service) loadLocked(ctx context.Context) (*policy, error) {
 	return p, nil
 }
 func (s *Service) load(ctx context.Context) (*policy, error) {
+	s.mu.RLock()
+	if s.cached != nil {
+		p := s.cached
+		s.mu.RUnlock()
+		return p, nil
+	}
+	s.mu.RUnlock()
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.cached != nil {
+		return s.cached, nil
+	}
 	return s.loadLocked(ctx)
 }
 func (s *Service) State(ctx context.Context) (State, error) {
@@ -360,6 +371,10 @@ func (s *Service) Check(ctx context.Context, raw []byte, limit int64, metadata .
 				}
 				if m.rule.Enabled && !matched[i] && m.matches(text) {
 					matched[i] = true
+					if result.Mode == "block" {
+						result.RuleIDs = append(result.RuleIDs, m.rule.ID)
+						return result, ErrBlocked
+					}
 				}
 			}
 		}

@@ -32,7 +32,7 @@ func Open(ctx context.Context, path string) (*sql.DB, error) {
 	}
 	u := url.URL{Scheme: "file", Path: filepath.ToSlash(abs)}
 	q := u.Query()
-	for _, pragma := range []string{"journal_mode(WAL)", "foreign_keys(1)", "busy_timeout(5000)"} {
+	for _, pragma := range []string{"journal_mode(WAL)", "synchronous(NORMAL)", "foreign_keys(1)", "busy_timeout(5000)", "cache_size(-32768)", "temp_store(MEMORY)"} {
 		q.Add("_pragma", pragma)
 	}
 	u.RawQuery = q.Encode()

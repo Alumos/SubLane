@@ -109,11 +109,12 @@ function CatalogContent({
     (data?.retry_after_seconds ?? 0) -
       Math.floor(Math.max(0, now - query.dataUpdatedAt) / 1000),
   )
+  const cooling = cooldown > 0
   useEffect(() => {
-    if (!cooldown) return
+    if (!cooling) return
     const timer = window.setInterval(() => setNow(Date.now()), 1000)
     return () => window.clearInterval(timer)
-  }, [cooldown])
+  }, [cooling])
   const pending =
     query.isFetching ||
     refresh.isPending ||

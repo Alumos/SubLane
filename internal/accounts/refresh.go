@@ -34,35 +34,46 @@ func (s *Service) RefreshAfterRejection(ctx context.Context, id, rejectedToken s
 }
 
 func (s *Service) prepare(ctx context.Context, id, rejectedToken string, refresh func(context.Context, Credential) (Credential, error)) (Credential, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	acctMu := s.accountLock(id)
+	acctMu.Lock()
+	defer acctMu.Unlock()
+
 	if err := ctx.Err(); err != nil {
 		return Credential{}, err
 	}
+
+	s.mu.Lock()
 	row, err := s.get(ctx, id)
 	if err != nil {
+		s.mu.Unlock()
 		return Credential{}, err
 	}
 	if !s.ProviderEnabled(row.Provider) {
+		s.mu.Unlock()
 		return Credential{}, ErrProviderDisabled
 	}
 	if !row.Enabled {
+		s.mu.Unlock()
 		return Credential{}, ErrDisabled
 	}
 	if row.Status == "reauth_required" {
+		s.mu.Unlock()
 		return Credential{}, ErrReauthorize
 	}
 	credential, err := s.decrypt(row)
 	if err != nil {
+		s.mu.Unlock()
 		return Credential{}, err
 	}
 	credential, changed, err := prepareClaudeIdentity(credential, "")
 	if err != nil {
+		s.mu.Unlock()
 		return Credential{}, err
 	}
 	// Legacy credentials must acquire a durable device before any provider IO.
 	if changed {
 		if err := s.persist(ctx, s.queries, id, credential, row.Status); err != nil {
+			s.mu.Unlock()
 			return Credential{}, err
 		}
 	}
@@ -70,28 +81,18 @@ func (s *Service) prepare(ctx context.Context, id, rejectedToken string, refresh
 	if credential.AccessToken == rejectedToken && !credential.Rejected {
 		credential.Rejected = true
 		if err := s.persist(ctx, s.queries, id, credential, row.Status); err != nil {
+			s.mu.Unlock()
 			return Credential{}, err
 		}
 	}
 	credential.Profile = decodeProfile(row.ClientProfile)
 	if credential.Identity, err = s.ensureSeed(ctx, row, identityOf(row)); err != nil {
+		s.mu.Unlock()
 		return Credential{}, err
 	}
+	var proxyID string
 	if row.ProxyID != nil {
-		credential.ProxyURL, err = s.proxyURL(ctx, *row.ProxyID)
-		if err != nil {
-			return Credential{}, err
-		}
-	}
-	if credential.Kind() == "openai" {
-		// Static keys have no expiry or OAuth refresh. Rejection remains durable until an administrator rotates the key.
-		if credential.Rejected {
-			if err := s.queries.SetAccountStatus(ctx, db.SetAccountStatusParams{ID: id, Status: "reauth_required", UpdatedAt: s.now().Unix()}); err != nil {
-				return Credential{}, err
-			}
-			return Credential{}, ErrReauthorize
-		}
-		return credential, nil
+		proxyID = *row.ProxyID
 	}
 	minimumValidity := 2 * time.Minute
 	needsProject := false
@@ -102,19 +103,51 @@ func (s *Service) prepare(ctx context.Context, id, rejectedToken string, refresh
 		_ = json.Unmarshal(credential.Metadata["project_id"], &project)
 		needsProject = project == ""
 	}
-	if !needsProject && !credential.Rejected && credential.ExpiresAt > s.now().Add(minimumValidity).Unix() {
+	if credential.Kind() == "openai" {
+		// Static keys have no expiry or OAuth refresh. Rejection remains durable until an administrator rotates the key.
+		if credential.Rejected {
+			if err := s.queries.SetAccountStatus(ctx, db.SetAccountStatusParams{ID: id, Status: "reauth_required", UpdatedAt: s.now().Unix()}); err != nil {
+				s.mu.Unlock()
+				return Credential{}, err
+			}
+			s.mu.Unlock()
+			return Credential{}, ErrReauthorize
+		}
+		s.mu.Unlock()
+		if proxyID != "" {
+			credential.ProxyURL, err = s.ProxyURL(ctx, proxyID)
+			if err != nil {
+				return Credential{}, err
+			}
+		}
 		return credential, nil
 	}
+	needsRefresh := needsProject || credential.Rejected || credential.ExpiresAt <= s.now().Add(minimumValidity).Unix()
 	state := s.refreshes[id]
-	if s.now().Before(state.retryAt) {
+	inBackoff := needsRefresh && s.now().Before(state.retryAt)
+	s.mu.Unlock()
+
+	if proxyID != "" {
+		credential.ProxyURL, err = s.ProxyURL(ctx, proxyID)
+		if err != nil {
+			return Credential{}, err
+		}
+	}
+	if !needsRefresh {
+		return credential, nil
+	}
+	if inBackoff {
 		return s.refreshFallback(credential, state)
 	}
 	if refresh == nil {
 		return Credential{}, ErrRefresh
 	}
-	// Refresh and administrator writes share this owner. Publish rotated credentials only after persistence.
+	// Run network OAuth refresh under per-account lock only (never holding workspace s.mu).
 	deviceID := claudeDeviceID(credential.Metadata)
 	updated, err := refresh(ctx, credential)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if ctx.Err() != nil {
 		return Credential{}, ctx.Err()
 	}
@@ -139,6 +172,14 @@ func (s *Service) prepare(ctx context.Context, id, rejectedToken string, refresh
 	if err := validateRefresh(credential, updated, s.now().Add(minimumValidity).Unix()); err != nil {
 		s.deferRefresh(id, err, false)
 		return Credential{}, err
+	}
+	// Verify account still exists and was not disabled or re-authorized concurrently while refreshing.
+	latestRow, err := s.get(ctx, id)
+	if err != nil {
+		return Credential{}, err
+	}
+	if !latestRow.Enabled {
+		return Credential{}, ErrDisabled
 	}
 	updated.Rejected = false
 	if err := s.persist(ctx, s.queries, id, updated, "ready"); err != nil {

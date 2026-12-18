@@ -121,7 +121,7 @@ export function WorkspaceAlerts({ userID }: { userID: number }) {
             )}
             {value.incidents.length > 0 && (
               <ul className="divide-y divide-border text-sm">
-                {value.incidents.map((incident) => (
+                {value.incidents.slice(0, 100).map((incident) => (
                   <li
                     key={`${incident.kind}:${incident.subject}`}
                     className="py-2"
@@ -132,6 +132,11 @@ export function WorkspaceAlerts({ userID }: { userID: number }) {
                     </span>
                   </li>
                 ))}
+                {value.incidents.length > 100 && (
+                  <li className="py-2 text-xs text-muted-foreground">
+                    +{value.incidents.length - 100}
+                  </li>
+                )}
               </ul>
             )}
             {editing && (

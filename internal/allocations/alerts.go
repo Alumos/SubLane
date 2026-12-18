@@ -33,13 +33,18 @@ func (s *Service) ThresholdAlerts(ctx context.Context) ([]ThresholdAlert, error)
 		if err != nil {
 			return nil, err
 		}
+		canUseCache := make(map[int64]bool, len(detail.Balances))
 		for _, balance := range detail.Balances {
 			if balance.Limit <= 0 {
 				continue
 			}
-			allowed, err := q.CanUseAllocation(ctx, db.CanUseAllocationParams{ID: row.ID, UserID: balance.UserID})
-			if err != nil {
-				return nil, err
+			allowed, cached := canUseCache[balance.UserID]
+			if !cached {
+				allowed, err = q.CanUseAllocation(ctx, db.CanUseAllocationParams{ID: row.ID, UserID: balance.UserID})
+				if err != nil {
+					return nil, err
+				}
+				canUseCache[balance.UserID] = allowed
 			}
 			if !allowed {
 				continue

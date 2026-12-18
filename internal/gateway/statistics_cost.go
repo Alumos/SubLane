@@ -401,11 +401,13 @@ func (s *Service) enrichStatistics(
 	}
 	page.Keys = keys
 
-	// Populate per-account breakdown from usage_account_hourly.
+	// Populate per-account breakdown from usage_account_hourly for workspace admins only
+	// (matching UserRequests which hides upstream account IDs/names from regular members).
+	if userID != 0 {
+		return nil
+	}
 	fromHour := from - (from % 3600)
-	var accRows *sql.Rows
-	if userID == 0 {
-		accRows, err = tx.QueryContext(ctx, `SELECT s.account_id, COALESCE(a.name, ''), s.model,
+	accRows, err := tx.QueryContext(ctx, `SELECT s.account_id, COALESCE(a.name, ''), s.model,
 			CAST(COALESCE(SUM(s.requests),0) AS INTEGER),
 			CAST(COALESCE(SUM(s.completed),0) AS INTEGER),
 			CAST(COALESCE(SUM(s.incomplete),0) AS INTEGER),
@@ -423,28 +425,7 @@ func (s *Service) enrichStatistics(
 			LEFT JOIN accounts a ON a.id = s.account_id
 			WHERE s.tenant_id = ? AND s.hour >= ? AND s.hour < ?
 			GROUP BY s.account_id, COALESCE(a.name, ''), s.model`,
-			s.tenantID, fromHour, page.ToDay)
-	} else {
-		accRows, err = tx.QueryContext(ctx, `SELECT s.account_id, COALESCE(a.name, ''), s.model,
-			CAST(COALESCE(SUM(s.requests),0) AS INTEGER),
-			CAST(COALESCE(SUM(s.completed),0) AS INTEGER),
-			CAST(COALESCE(SUM(s.incomplete),0) AS INTEGER),
-			CAST(COALESCE(SUM(s.errors),0) AS INTEGER),
-			CAST(COALESCE(SUM(s.canceled),0) AS INTEGER),
-			CAST(COALESCE(SUM(s.rejected),0) AS INTEGER),
-			CAST(COALESCE(SUM(s.duration_ms),0) AS INTEGER),
-			CAST(COALESCE(SUM(s.input_tokens),0) AS INTEGER),
-			CAST(COALESCE(SUM(s.output_tokens),0) AS INTEGER),
-			CAST(COALESCE(SUM(s.cached_tokens),0) AS INTEGER),
-			CAST(COALESCE(SUM(s.input_reported),0) AS INTEGER),
-			CAST(COALESCE(SUM(s.output_reported),0) AS INTEGER),
-			CAST(COALESCE(SUM(s.cached_reported),0) AS INTEGER)
-			FROM usage_account_hourly s
-			LEFT JOIN accounts a ON a.id = s.account_id
-			WHERE s.tenant_id = ? AND s.hour >= ? AND s.hour < ? AND s.user_id = ? AND (s.key_id = ? OR ? = 0)
-			GROUP BY s.account_id, COALESCE(a.name, ''), s.model`,
-			s.tenantID, fromHour, page.ToDay, userID, keyID, keyID)
-	}
+		s.tenantID, fromHour, page.ToDay)
 	if err != nil {
 		return err
 	}

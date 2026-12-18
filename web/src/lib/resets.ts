@@ -63,9 +63,10 @@ export function resetCardsOptions(id: string) {
         cardsSchema,
         { signal },
       ),
-    staleTime: 30_000,
+    staleTime: 60_000,
     refetchOnWindowFocus: false,
-    refetchInterval: 60_000,
+    refetchInterval: 120_000,
+    refetchIntervalInBackground: false,
   })
 }
 export function resetOptions(id: string) {
@@ -75,9 +76,10 @@ export function resetOptions(id: string) {
       request(`/api/accounts/${encodeURIComponent(id)}/resets`, stateSchema, {
         signal,
       }),
-    staleTime: 30_000,
+    staleTime: 60_000,
     refetchOnWindowFocus: false,
-    refetchInterval: 60_000,
+    refetchInterval: 120_000,
+    refetchIntervalInBackground: false,
   })
 }
 export function saveResetSettings(id: string, config: ResetConfig) {

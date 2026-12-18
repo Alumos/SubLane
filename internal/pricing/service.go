@@ -73,7 +73,10 @@ func New(cfg Config) (*Service, error) {
 		cfg.Interval = time.Hour
 	}
 	if cfg.HTTPClient == nil {
-		cfg.HTTPClient = &http.Client{Timeout: 30 * time.Second}
+		cfg.HTTPClient = &http.Client{
+			Timeout:       30 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		}
 	}
 	s := &Service{config: cfg, client: cfg.HTTPClient, prices: map[string]Price{}, done: make(chan struct{})}
 	var cacheRaw []byte
@@ -192,8 +195,21 @@ func (s *Service) Lookup(model string) (Price, bool) {
 	model = strings.ToLower(normalizeModel(model))
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	for _, candidate := range []string{model, strings.TrimSuffix(model, "-high"), strings.TrimSuffix(model, "-xhigh"), datedSnapshot.ReplaceAllString(model, "")} {
-		if price, ok := s.prices[candidate]; ok {
+	if price, ok := s.prices[model]; ok {
+		return price, true
+	}
+	if trimmed := strings.TrimSuffix(model, "-high"); trimmed != model {
+		if price, ok := s.prices[trimmed]; ok {
+			return price, true
+		}
+	}
+	if trimmed := strings.TrimSuffix(model, "-xhigh"); trimmed != model {
+		if price, ok := s.prices[trimmed]; ok {
+			return price, true
+		}
+	}
+	if undated := datedSnapshot.ReplaceAllString(model, ""); undated != model {
+		if price, ok := s.prices[undated]; ok {
 			return price, true
 		}
 	}
@@ -271,7 +287,7 @@ func (s *Service) RefreshNow(ctx context.Context) error {
 	if hasPrices && recent {
 		return nil
 	}
-	err := s.Refresh(ctx)
+	err := s.refreshLocked(ctx)
 	if err == nil {
 		s.mu.Lock()
 		s.lastRefresh = time.Now()
@@ -281,12 +297,21 @@ func (s *Service) RefreshNow(ctx context.Context) error {
 }
 
 func (s *Service) Refresh(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	s.refreshMu.Lock()
+	defer s.refreshMu.Unlock()
+	return s.refreshLocked(ctx)
+}
+
+func (s *Service) refreshLocked(ctx context.Context) error {
 	if s.config.URL == "" {
 		return nil
 	}
 	hash := ""
 	if s.config.HashURL != "" {
-		body, err := s.fetch(ctx, s.config.HashURL)
+		body, err := s.fetchBounded(ctx, s.config.HashURL, 4<<10)
 		if err != nil {
 			return err
 		}
@@ -347,6 +372,10 @@ func (s *Service) Refresh(ctx context.Context) error {
 }
 
 func (s *Service) fetch(ctx context.Context, url string) ([]byte, error) {
+	return s.fetchBounded(ctx, url, 32<<20)
+}
+
+func (s *Service) fetchBounded(ctx context.Context, url string, maxBytes int64) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
@@ -359,7 +388,7 @@ func (s *Service) fetch(ctx context.Context, url string) ([]byte, error) {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("pricing fetch %s: %s", url, resp.Status)
 	}
-	return readLimit(resp.Body, 32<<20)
+	return readLimit(resp.Body, maxBytes)
 }
 
 func readLimit(reader io.Reader, limit int64) ([]byte, error) {

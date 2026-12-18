@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronDown } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -41,33 +41,43 @@ export function RequestFilterForm({
   const [from, setFrom] = useState(localDate(value.from))
   const [until, setUntil] = useState(localDate(value.until))
   const [error, setError] = useState(false)
-  const users = [
-    ...new Map(
-      (callers.data?.callers ?? []).map((item) => [
-        item.user_id,
-        { id: String(item.user_id), name: item.username || `#${item.user_id}` },
-      ]),
-    ).values(),
-  ]
-  const keys = [
-    ...new Map(
-      (callers.data?.callers ?? [])
-        .filter(
-          (item) =>
-            item.key_id > 0 &&
-            (!draft.user_id ||
-              scope === 'personal' ||
-              item.user_id === draft.user_id),
-        )
-        .map((item) => [
-          item.key_id,
+  const callerList = callers.data?.callers
+  const users = useMemo(
+    () => [
+      ...new Map(
+        (callerList ?? []).map((item) => [
+          item.user_id,
           {
-            id: String(item.key_id),
-            name: `${item.key_name || `#${item.key_id}`}${scope === 'all' ? ` · ${item.username || `#${item.user_id}`}` : ''}`,
+            id: String(item.user_id),
+            name: item.username || `#${item.user_id}`,
           },
         ]),
-    ).values(),
-  ]
+      ).values(),
+    ],
+    [callerList],
+  )
+  const keys = useMemo(
+    () => [
+      ...new Map(
+        (callerList ?? [])
+          .filter(
+            (item) =>
+              item.key_id > 0 &&
+              (!draft.user_id ||
+                scope === 'personal' ||
+                item.user_id === draft.user_id),
+          )
+          .map((item) => [
+            item.key_id,
+            {
+              id: String(item.key_id),
+              name: `${item.key_name || `#${item.key_id}`}${scope === 'all' ? ` · ${item.username || `#${item.user_id}`}` : ''}`,
+            },
+          ]),
+      ).values(),
+    ],
+    [callerList, draft.user_id, scope],
+  )
   return (
     <form
       id={id}

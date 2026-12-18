@@ -13,6 +13,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/murongg/SubLane/internal/accounts"
 	"golang.org/x/net/proxy"
 )
 
@@ -53,17 +54,58 @@ func CheckProxy(ctx context.Context, address string) (ProxyCheck, error) {
 	return checkProxy(ctx, address, proxyLocationURL)
 }
 
+func isManagedMihomoLoopback(u *url.URL) bool {
+	return u != nil && u.Scheme == "socks5h" && u.Hostname() == "127.0.0.1" && u.User != nil && strings.HasPrefix(u.User.Username(), "u")
+}
+
+func safeProbeDialContext(base *net.Dialer, allowLoopback bool) func(context.Context, string, string) (net.Conn, error) {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if allowLoopback {
+			return base.DialContext(ctx, network, addr)
+		}
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, ErrInput
+		}
+		if !accounts.ValidateOutboundHost(host) {
+			return nil, ErrInput
+		}
+		ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+		if err != nil || len(ips) == 0 {
+			return nil, err
+		}
+		for _, ip := range ips {
+			if !accounts.ValidateOutboundHost(ip.IP.String()) {
+				return nil, ErrInput
+			}
+		}
+		return base.DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
+	}
+}
+
+type funcContextDialer func(ctx context.Context, network, addr string) (net.Conn, error)
+
+func (f funcContextDialer) Dial(network, addr string) (net.Conn, error) {
+	return f(context.Background(), network, addr)
+}
+
+func (f funcContextDialer) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	return f(ctx, network, addr)
+}
+
 func buildProxyProbeTransport(u *url.URL) (*http.Transport, error) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.ResponseHeaderTimeout = 7 * time.Second
 	dialer := &net.Dialer{Timeout: 5 * time.Second}
+	managedLoopback := isManagedMihomoLoopback(u)
+	checkedDial := safeProbeDialContext(dialer, managedLoopback)
 	if u.Scheme == "socks5" || u.Scheme == "socks5h" {
 		var auth *proxy.Auth
 		if u.User != nil {
 			pw, _ := u.User.Password()
 			auth = &proxy.Auth{User: u.User.Username(), Password: pw}
 		}
-		socks, err := proxy.SOCKS5("tcp", u.Host, auth, dialer)
+		socks, err := proxy.SOCKS5("tcp", u.Host, auth, funcContextDialer(checkedDial))
 		if err != nil {
 			return nil, err
 		}
@@ -76,7 +118,7 @@ func buildProxyProbeTransport(u *url.URL) (*http.Transport, error) {
 		return transport, nil
 	}
 	transport.Proxy = http.ProxyURL(u)
-	transport.DialContext = dialer.DialContext
+	transport.DialContext = checkedDial
 	return transport, nil
 }
 
@@ -98,6 +140,10 @@ func checkProxy(parent context.Context, address, target string) (ProxyCheck, err
 		return ProxyCheck{}, ErrInput
 	}
 	defer transport.CloseIdleConnections()
+	return checkProxyWithTransport(ctx, parent, transport, target)
+}
+
+func checkProxyWithTransport(ctx, parent context.Context, transport *http.Transport, target string) (ProxyCheck, error) {
 	client := &http.Client{Transport: transport, Timeout: 9 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
@@ -209,6 +255,12 @@ func probeCloudflareDomain(ctx context.Context, client *http.Client, endpoints .
 func CheckProxyWithAI(parent context.Context, address string) (ProxyCheck, AIExitProbe, AIExitProbe, error) {
 	ctx, cancel := context.WithTimeout(parent, 12*time.Second)
 	defer cancel()
+	select {
+	case proxyProbeSlots <- struct{}{}:
+		defer func() { <-proxyProbeSlots }()
+	case <-ctx.Done():
+		return ProxyCheck{}, AIExitProbe{}, AIExitProbe{}, ctx.Err()
+	}
 	u, err := url.Parse(address)
 	if err != nil || u == nil || u.Host == "" {
 		return ProxyCheck{}, AIExitProbe{}, AIExitProbe{}, ErrInput
@@ -231,7 +283,7 @@ func CheckProxyWithAI(parent context.Context, address string) (ProxyCheck, AIExi
 	wg.Add(3)
 	go func() {
 		defer wg.Done()
-		general, generalErr = checkProxy(ctx, address, proxyLocationURL)
+		general, generalErr = checkProxyWithTransport(ctx, parent, transport, proxyLocationURL)
 	}()
 	go func() {
 		defer wg.Done()

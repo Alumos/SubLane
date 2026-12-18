@@ -43,11 +43,14 @@ ARG MEOWX_CORE_VERSION=v0.6.1
 RUN apk add --no-cache curl gzip ca-certificates \
     && mkdir -p /out \
     && if [ "${TARGETARCH}" = "amd64" ] || [ "${TARGETARCH}" = "arm64" ]; then \
-         BASE="https://github.com/${MEOWX_CORE_REPO}/releases/download/${MEOWX_CORE_VERSION}" \
+         set -euo pipefail \
+         && BASE="https://github.com/${MEOWX_CORE_REPO}/releases/download/${MEOWX_CORE_VERSION}" \
          && ASSET="meowx-core-linux-${TARGETARCH}.gz" \
          && curl -fsSL "${BASE}/${ASSET}" -o "/tmp/${ASSET}" \
          && curl -fsSL "${BASE}/sha256sums.txt" -o /tmp/sha256sums.txt \
-         && (cd /tmp && grep " ${ASSET}\$" sha256sums.txt | sha256sum -c -) \
+         && MATCH="$(grep -E " [ *]?(\./)?${ASSET}\$" /tmp/sha256sums.txt || true)" \
+         && test -n "${MATCH}" \
+         && (cd /tmp && printf '%s\n' "${MATCH}" | sed 's| \./| |' | sha256sum -c -) \
          && gzip -dc "/tmp/${ASSET}" > /out/meowx-core \
          && chmod 0755 /out/meowx-core; \
        fi
