@@ -52,10 +52,11 @@ function KeyManager({ userID }: { userID: number }) {
   syncPage(query.data?.page, query.isPlaceholderData)
   const [clock, setClock] = useState(() => Date.now())
   const tickMs = useMemo(() => {
-    const items = query.data?.keys ?? []
-    const serverNow = query.data?.server_time ?? Math.floor(Date.now() / 1000)
+    const data = query.data
+    if (!data) return 0
+    const serverNow = data.server_time
     let hasExpiring = false
-    for (const item of items) {
+    for (const item of data.keys) {
       if (item.expires_at && item.expires_at > 0 && item.enabled) {
         hasExpiring = true
         if (item.expires_at - serverNow <= 86400) return 1000

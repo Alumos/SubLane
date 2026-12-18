@@ -58,7 +58,7 @@ func (t *boundTransport) RoundTrip(request *http.Request) (*http.Response, error
 
 // proxyTransport keeps a separate connection pool per proxy with LRU eviction. A request takes one
 // snapshot of the binding; an in-flight stream is never moved or replayed.
-const maxCachedProxyRoutes = 128
+const maxCachedProxyRoutes = 64
 
 type proxyRouteEntry struct {
 	key       string

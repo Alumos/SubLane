@@ -19,17 +19,15 @@ export function Invite() {
   const url = new URL(href, window.location.origin)
   const workspace = Number(url.searchParams.get('workspace'))
   const hashToken = url.hash.slice(1)
-  const [token, setToken] = useState(hashToken)
+  const [savedToken] = useState(hashToken)
+  const token = hashToken || savedToken
   useEffect(() => {
-    if (hashToken) {
-      setToken(hashToken)
-      if (window.location.hash) {
-        window.history.replaceState(
-          null,
-          '',
-          `${window.location.pathname}${window.location.search}`,
-        )
-      }
+    if (hashToken && window.location.hash) {
+      window.history.replaceState(
+        null,
+        '',
+        `${window.location.pathname}${window.location.search}`,
+      )
     }
   }, [hashToken])
   const validLink =
