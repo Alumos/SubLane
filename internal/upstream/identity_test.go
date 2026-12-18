@@ -3,12 +3,18 @@ package upstream
 import (
 	"bufio"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/md5"
+	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +24,7 @@ import (
 	"time"
 
 	"github.com/murongg/SubLane/internal/accounts"
+	utls "github.com/refraction-networking/utls"
 )
 
 const identitySeed = "6f1f8e7a-6b1c-4c55-9a43-0c1d2e3f4a5b"
@@ -211,5 +218,103 @@ func TestClaudeTLSFingerprintMatchesClaudeCode(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal("no ClientHello reached the target through the proxy")
+	}
+}
+
+func TestClaudeTLSFingerprintResumesTLS13SessionWithoutPanic(t *testing.T) {
+	const claudeCodeJA3 = "44f88fca027f27bab4bb08d4af15f23e"
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "localhost"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		DNSNames:              []string{"localhost"},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(leaf)
+
+	var hellos []*tls.ClientHelloInfo
+	var states []tls.ConnectionState
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS != nil {
+			states = append(states, *r.TLS)
+		}
+		_, _ = io.WriteString(w, "ok")
+	}))
+	srv.TLS = &tls.Config{
+		MinVersion: tls.VersionTLS13,
+		MaxVersion: tls.VersionTLS13,
+		Certificates: []tls.Certificate{{
+			Certificate: [][]byte{der},
+			PrivateKey:  key,
+			Leaf:        leaf,
+		}},
+		GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			hellos = append(hellos, hello)
+			return nil, nil
+		},
+	}
+	srv.StartTLS()
+	defer srv.Close()
+
+	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
+	addr := net.JoinHostPort("localhost", port)
+	cache := utls.NewLRUClientSessionCache(8)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	doOnce := func() {
+		t.Helper()
+		conn, err := dialFingerprintedWith(ctx, nil, addr, cache, roots)
+		if err != nil {
+			t.Fatalf("dialFingerprintedWith failed: %v", err)
+		}
+		defer conn.Close()
+		req, _ := http.NewRequest(http.MethodGet, "https://"+addr+"/ping", nil)
+		if err := req.Write(conn); err != nil {
+			t.Fatalf("write request: %v", err)
+		}
+		resp, err := http.ReadResponse(bufio.NewReader(conn), req)
+		if err != nil {
+			t.Fatalf("read response: %v", err)
+		}
+		_, _ = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("unexpected status %d", resp.StatusCode)
+		}
+	}
+
+	// First connection: cold handshake must match Node 24 JA3 and store a TLS 1.3 NewSessionTicket.
+	doOnce()
+	// Second connection: must resume TLS 1.3 via UtlsPreSharedKeyExtension without panicking in initPskExt.
+	doOnce()
+
+	if len(hellos) != 2 || len(states) != 2 {
+		t.Fatalf("expected 2 handshakes, got hellos=%d states=%d", len(hellos), len(states))
+	}
+	if got := ja3(hellos[0]); got != claudeCodeJA3 {
+		t.Fatalf("cold handshake JA3 changed: got %s want %s", got, claudeCodeJA3)
+	}
+	if states[0].DidResume {
+		t.Fatal("first handshake unexpectedly resumed")
+	}
+	if !states[1].DidResume {
+		t.Fatal("second handshake did not resume cached TLS 1.3 session")
 	}
 }
