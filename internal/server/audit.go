@@ -88,7 +88,7 @@ func auditTarget(r *http.Request) (string, string, string) {
 		action, resource = "proxy.prune", "proxy"
 	case path == "/api/me/password" && r.Method == "POST":
 		action, resource, id = "user.password", "user", audit.ID(sessionUser(r).ID)
-	case (path == "/api/accounts/import" || path == "/api/accounts/oauth/complete") && r.Method == "POST":
+	case (path == "/api/accounts/import" || path == "/api/accounts/import/batch" || path == "/api/accounts/oauth/complete") && r.Method == "POST":
 		action, resource = "account.authorize", "account"
 	default:
 		parts := strings.Split(strings.TrimPrefix(path, "/api/"), "/")

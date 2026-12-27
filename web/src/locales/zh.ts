@@ -1957,4 +1957,32 @@ export const zh: Record<keyof typeof en, string> = {
   usageAccounts: '账号',
   usageEstimatedCost: '等价额度（USD）',
   usageUnattributedKey: '未归属（历史数据）',
+  accountEgressBlocked:
+    '已被 Claude 出口守卫拦截：当前代理出口地区不在允许范围内。',
+  accountImportNoneSelected: '请至少勾选一个可导入的账号。',
+  accountBatchImportSummary:
+    '已导入 {{imported}} 个，跳过 {{skipped}} 个，失败 {{failed}} 个。',
+  accountImportRefreshed: '已补齐 Token',
+  accountImportStatusImported: '已导入',
+  accountImportStatusSkipped: '已跳过',
+  accountImportStatusFailed: '失败',
+  accountImportClear: '清空已选',
+  accountImportFormatsHint:
+    '支持 Codex auth.json、CPA（单/多 JSON 文件）与 Sub2API（单条或整包导出）；缺少 access_token 时将通过所选代理自动刷新补齐。',
+  accountImportPreviewCount: '已勾选 {{selected}} / {{total}} 个账号',
+  accountImportPreviewLabel: '待导入账号列表',
+  accountImportNeedsRefresh: '自动补齐 Token',
+  accountImportSkippedAPIKey: 'API Key（跳过）',
+  accountImportSkippedInvalid: '无效项（跳过）',
+  accountImportDetected: '已识别 {{format}} · {{provider}}',
+  accountImportNeedsRefreshHint:
+    '检测到缺少访问凭据，导入时将通过所选代理自动刷新补齐。',
+  importAccountsBatch: '批量导入（{{total}}）',
+  claudeResetCardsTitle: 'Claude 重置卡（只读检测）',
+  claudeResetCardsOpenOfficial: '前往 Claude 用量页',
+  claudeResetCardPaused: '已暂停',
+  claudeResetCardRequiresLimit: '需触达限额后可用',
+  claudeResetCardRemaining: '剩余 {{left}} / {{total}}',
+  claudeResetCardsReadOnlyHint:
+    '仅通过用量接口只读检测，为避免封号风险不提供自动核销；请前往官方 Claude 设置 → 用量页手动点击重置。',
 }

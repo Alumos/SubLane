@@ -218,6 +218,21 @@ func (s *Service) claudeAccountEgressWithConfig(ctx context.Context, accountID, 
 	return s.provider.EgressGuard().Check(key, antiBan, profile)
 }
 
+// RefreshForImport completes a partial subscription credential (e.g., refresh_token-only
+// CPA or Sub2API export) through the provider's OAuth refresh endpoint while enforcing
+// Claude's live egress guard on the target proxy before any credential leaves SubLane.
+func (s *Service) RefreshForImport(ctx context.Context, partial accounts.Credential, proxyID, replaceID string) (accounts.Credential, error) {
+	if s.provider == nil {
+		return accounts.Credential{}, upstream.ErrUpstream
+	}
+	if partial.Kind() == "claude" {
+		if err := s.verifyClaudeAccountEgress(ctx, replaceID, proxyID); err != nil {
+			return accounts.Credential{}, err
+		}
+	}
+	return s.provider.Refresh(ctx, partial)
+}
+
 // CountTokens forwards POST /v1/messages/count_tokens to a healthy Claude account in the caller's
 // pool without creating conversation affinity or charging generation tokens.
 func (s *Service) CountTokens(ctx context.Context, userID, groupID int64, raw []byte, headers http.Header) (*http.Response, error) {

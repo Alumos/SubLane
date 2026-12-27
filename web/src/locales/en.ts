@@ -2129,4 +2129,32 @@ export const en = {
   usageAccounts: 'Accounts',
   usageEstimatedCost: 'Equivalent spend (USD)',
   usageUnattributedKey: 'Unattributed (legacy)',
+  accountEgressBlocked:
+    'Blocked by Claude egress guard: exit region is not allowed for this proxy.',
+  accountImportNoneSelected: 'Select at least one supported account to import.',
+  accountBatchImportSummary:
+    'Imported {{imported}}, skipped {{skipped}}, failed {{failed}}.',
+  accountImportRefreshed: 'Token completed',
+  accountImportStatusImported: 'Imported',
+  accountImportStatusSkipped: 'Skipped',
+  accountImportStatusFailed: 'Failed',
+  accountImportClear: 'Clear selection',
+  accountImportFormatsHint:
+    'Supports Codex auth.json, CPA (single or multiple JSON files), and Sub2API exports (single or batch). Missing access tokens are completed via the selected proxy.',
+  accountImportPreviewCount: 'Selected {{selected}} of {{total}} accounts',
+  accountImportPreviewLabel: 'Accounts to import',
+  accountImportNeedsRefresh: 'Auto-complete token',
+  accountImportSkippedAPIKey: 'API key (skipped)',
+  accountImportSkippedInvalid: 'Invalid (skipped)',
+  accountImportDetected: 'Detected {{format}} · {{provider}}',
+  accountImportNeedsRefreshHint:
+    'Missing token fields will be completed via OAuth refresh using the selected proxy.',
+  importAccountsBatch: 'Import ({{total}})',
+  claudeResetCardsTitle: 'Claude reset cards (read-only)',
+  claudeResetCardsOpenOfficial: 'Open Claude Usage',
+  claudeResetCardPaused: 'Paused',
+  claudeResetCardRequiresLimit: 'Requires limit',
+  claudeResetCardRemaining: '{{left}} / {{total}} left',
+  claudeResetCardsReadOnlyHint:
+    'Read-only detection via usage checks. To avoid account risk, redeem directly in Claude Settings → Usage.',
 } satisfies Record<string, string>

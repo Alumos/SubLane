@@ -184,6 +184,9 @@ func (c *Client) providerTokens(ctx context.Context, provider, code, state, veri
 				UUID  string `json:"uuid"`
 				Email string `json:"email_address"`
 			} `json:"account"`
+			Organization struct {
+				UUID string `json:"uuid"`
+			} `json:"organization"`
 		}
 		if json.Unmarshal(data, &profile) != nil {
 			return accounts.Credential{}, ErrResponse
@@ -193,6 +196,11 @@ func (c *Client) providerTokens(ctx context.Context, provider, code, state, veri
 			next.Email = profile.Account.Email
 			if profile.Account.UUID != "" {
 				next.Metadata["account_uuid"], _ = json.Marshal(profile.Account.UUID)
+			}
+			if profile.Organization.UUID != "" {
+				if _, exists := next.Metadata["organization_uuid"]; !exists {
+					next.Metadata["organization_uuid"], _ = json.Marshal(profile.Organization.UUID)
+				}
 			}
 		}
 	}

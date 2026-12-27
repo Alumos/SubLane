@@ -8,6 +8,20 @@ const windowSchema = z.object({
   window_seconds: z.number().int().positive().nullable(),
   reset_at: z.number().int().nonnegative().nullable(),
 })
+const resetGrantSchema = z.object({
+  id: z.string(),
+  label: z.string().optional().default(''),
+  resets_total: z.number().int().nonnegative(),
+  resets_left: z.number().int().nonnegative(),
+  starts_at: z.number().int().nonnegative().nullable().optional(),
+  ends_at: z.number().int().nonnegative().nullable().optional(),
+  usable_now: z.boolean().optional().default(false),
+  use_requires_limit: z.boolean().optional().default(false),
+  paused: z.boolean().optional().default(false),
+  clears: z.array(z.string()).max(16).optional().default([]),
+})
+export type ResetGrant = z.infer<typeof resetGrantSchema>
+
 const usageSchema = z.object({
   reset_credits: z
     .number()
@@ -16,6 +30,7 @@ const usageSchema = z.object({
     .nullable()
     .optional()
     .transform((value) => value ?? null),
+  reset_grants: z.array(resetGrantSchema).max(64).optional().default([]),
   limits: z
     .array(
       z.object({

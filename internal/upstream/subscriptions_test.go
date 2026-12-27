@@ -201,3 +201,148 @@ func TestSubscriptionUsageRejectsInvalidQuotaValues(t *testing.T) {
 }
 
 func ptrFloat64(value float64) *float64 { return &value }
+
+func TestClaudeUsageParsesCedarEmberResetGrantsReadOnly(t *testing.T) {
+	calls := 0
+	var gotQuery string
+	client := NewWithTransport(usageTransport(func(r *http.Request) (*http.Response, error) {
+		calls++
+		gotQuery = r.URL.RawQuery
+		body := `{
+			"five_hour": {"utilization": 80, "resets_at": "2030-01-01T05:00:00Z"},
+			"seven_day": {"utilization": 45, "resets_at": "2030-01-07T00:00:00Z"},
+			"cedar_ember": {
+				"eligible": true,
+				"at_limit": false,
+				"grants": [
+					{
+						"id": "grant-later",
+						"label": "Weekly reset",
+						"resets_total": 2,
+						"resets_left": 1,
+						"starts_at": "2026-01-01T00:00:00Z",
+						"ends_at": "2030-02-01T00:00:00Z",
+						"usable_now": false,
+						"use_requires_limit": true,
+						"paused": false,
+						"clears": ["five_hour", "seven_day"]
+					},
+					{
+						"id": "grant-soon",
+						"label": "Full reset",
+						"resets_total": 1,
+						"resets_left": 1,
+						"ends_at": "2030-01-10T00:00:00Z",
+						"usable_now": true,
+						"paused": false,
+						"clears": "all"
+					},
+					{
+						"id": "grant-expired",
+						"label": "Expired reset",
+						"resets_total": 1,
+						"resets_left": 1,
+						"ends_at": "2020-01-01T00:00:00Z",
+						"usable_now": false,
+						"paused": false
+					},
+					{
+						"id": "grant-paused",
+						"label": "Paused reset",
+						"resets_total": 1,
+						"resets_left": 1,
+						"ends_at": "2030-01-05T00:00:00Z",
+						"usable_now": false,
+						"paused": true
+					}
+				]
+			}
+		}`
+		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
+	}))
+	defer client.Close()
+
+	usage, err := client.Usage(context.Background(), accounts.Credential{Provider: "claude", AccessToken: "sk-ant-oat01-test"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if calls != 1 || gotQuery != "cedar_ember=1&skip_spend=1" {
+		t.Fatalf("expected single cedar_ember usage query, got calls=%d query=%q", calls, gotQuery)
+	}
+	if usage.ResetCredits == nil || *usage.ResetCredits != 2 {
+		t.Fatalf("expected 2 active reset credits, got %v", usage.ResetCredits)
+	}
+	if len(usage.ResetGrants) != 4 {
+		t.Fatalf("expected 4 reset grants, got %d", len(usage.ResetGrants))
+	}
+	// Active soonest-expiring grant must be ordered first.
+	if usage.ResetGrants[0].ID != "grant-soon" || usage.ResetGrants[1].ID != "grant-later" {
+		t.Fatalf("unexpected grant ordering: %+v", usage.ResetGrants)
+	}
+	if len(usage.ResetGrants[0].Clears) != 1 || usage.ResetGrants[0].Clears[0] != "all" {
+		t.Fatalf("single-string clears not normalized: %+v", usage.ResetGrants[0].Clears)
+	}
+}
+
+func TestClaudeUsageHandlesCedarEmberEdgeCasesAndFallback(t *testing.T) {
+	t.Run("ineligible leaves ResetCredits nil", func(t *testing.T) {
+		client := NewWithTransport(usageTransport(func(*http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: 200,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader(`{"five_hour":{"utilization":10},"cedar_ember":{"eligible":false,"ineligible_reason":"cli_version"}}`)),
+			}, nil
+		}))
+		defer client.Close()
+		usage, err := client.Usage(context.Background(), accounts.Credential{Provider: "claude", AccessToken: "sk-ant-oat01-test"})
+		if err != nil || usage.ResetCredits != nil || len(usage.ResetGrants) != 0 {
+			t.Fatalf("expected nil ResetCredits for ineligible response: %+v, %v", usage, err)
+		}
+	})
+
+	t.Run("eligible with empty grants reports zero", func(t *testing.T) {
+		client := NewWithTransport(usageTransport(func(*http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: 200,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader(`{"five_hour":{"utilization":10},"cedar_ember":{"eligible":true,"grants":[]}}`)),
+			}, nil
+		}))
+		defer client.Close()
+		usage, err := client.Usage(context.Background(), accounts.Credential{Provider: "claude", AccessToken: "sk-ant-oat01-test"})
+		if err != nil || usage.ResetCredits == nil || *usage.ResetCredits != 0 {
+			t.Fatalf("expected 0 ResetCredits for empty grants: %+v, %v", usage, err)
+		}
+	})
+
+	t.Run("malformed cedar_ember does not break quota", func(t *testing.T) {
+		client := NewWithTransport(usageTransport(func(*http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: 200,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader(`{"five_hour":{"utilization":22},"cedar_ember":"unexpected"}`)),
+			}, nil
+		}))
+		defer client.Close()
+		usage, err := client.Usage(context.Background(), accounts.Credential{Provider: "claude", AccessToken: "sk-ant-oat01-test"})
+		if err != nil || len(usage.Limits) != 1 || usage.ResetCredits != nil {
+			t.Fatalf("malformed cedar_ember broke valid quota: %+v, %v", usage, err)
+		}
+	})
+
+	t.Run("400 on cedar_ember falls back to at_wall", func(t *testing.T) {
+		queries := []string{}
+		client := NewWithTransport(usageTransport(func(r *http.Request) (*http.Response, error) {
+			queries = append(queries, r.URL.RawQuery)
+			if strings.Contains(r.URL.RawQuery, "cedar_ember=1") {
+				return &http.Response{StatusCode: 400, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+			}
+			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"five_hour":{"utilization":30}}`))}, nil
+		}))
+		defer client.Close()
+		usage, err := client.Usage(context.Background(), accounts.Credential{Provider: "claude", AccessToken: "sk-ant-oat01-test"})
+		if err != nil || len(queries) != 2 || queries[0] != "cedar_ember=1&skip_spend=1" || queries[1] != "at_wall=1&skip_spend=1" || len(usage.Limits) != 1 {
+			t.Fatalf("expected clean fallback to at_wall: queries=%v usage=%+v err=%v", queries, usage, err)
+		}
+	})
+}

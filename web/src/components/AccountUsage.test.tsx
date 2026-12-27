@@ -604,3 +604,51 @@ it('allows retry if the connection is lost while waiting for a background refres
       .hasAttribute('disabled'),
   ).toBe(false)
 })
+
+it('shows read-only Claude reset grants and official link without redemption actions', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          ...snapshot,
+          reset_credits: 2,
+          reset_grants: [
+            {
+              id: 'grant-full',
+              label: 'Full reset',
+              resets_total: 1,
+              resets_left: 1,
+              ends_at: now + 3600,
+              usable_now: true,
+              use_requires_limit: false,
+              paused: false,
+              clears: ['all'],
+            },
+            {
+              id: 'grant-limit',
+              label: 'Weekly reset',
+              resets_total: 2,
+              resets_left: 1,
+              ends_at: now + 86400 * 5,
+              usable_now: false,
+              use_requires_limit: true,
+              paused: false,
+              clears: ['seven_day'],
+            },
+          ],
+        }),
+      ),
+    ),
+  )
+  mount('claude')
+  await screen.findByText('Reset cards: 2')
+  expect(screen.getByText('Claude reset cards (read-only)')).toBeTruthy()
+  expect(screen.getByText('Full reset')).toBeTruthy()
+  expect(screen.getByText('Weekly reset')).toBeTruthy()
+  expect(screen.getByText('Available')).toBeTruthy()
+  expect(screen.getByText('Requires limit')).toBeTruthy()
+  const official = screen.getByRole('link', { name: /Open Claude Usage/ })
+  expect(official.getAttribute('href')).toBe('https://claude.ai/settings/usage')
+  expect(screen.queryByRole('button', { name: /Use reset|Redeem/i })).toBeNull()
+})

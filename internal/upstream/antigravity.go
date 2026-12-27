@@ -46,6 +46,19 @@ func (c *Client) antigravityTokens(ctx context.Context, code string, old account
 	if updated == nil {
 		return accounts.Credential{}, ErrResponse
 	}
+	// Refresh-token-only imports may omit email; fetch userinfo so ParseFor can derive AccountID.
+	if email, _ := updated.Metadata["email"].(string); email == "" {
+		if accessToken, _ := updated.Metadata["access_token"].(string); accessToken != "" {
+			client := &http.Client{Transport: transport, CheckRedirect: c.http.CheckRedirect}
+			fetchedEmail, err := sdkauth.FetchAntigravityUserInfo(ctx, accessToken, client)
+			if err != nil {
+				return accounts.Credential{}, transport.failure()
+			}
+			if fetchedEmail != "" {
+				updated.Metadata["email"] = fetchedEmail
+			}
+		}
+	}
 	raw, err := json.Marshal(updated.Metadata)
 	if err != nil {
 		return accounts.Credential{}, ErrResponse

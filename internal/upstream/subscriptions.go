@@ -4,19 +4,23 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/murongg/SubLane/internal/accounts"
 	sdkauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/auth"
 )
 
 const (
-	claudeUsageURLPrimary = "https://api.anthropic.com/api/oauth/usage?at_wall=1&skip_spend=1"
-	claudeUsageURLAlt     = "https://api.anthropic.com/api/oauth/usage?cedar_ember=1&skip_spend=1"
+	// Match real Claude Code CLI read-only usage paths verbatim. Query cedar_ember first
+	// so banked limit-reset grants are observed within the same single GET without extra polling.
+	claudeUsageURLPrimary = "https://api.anthropic.com/api/oauth/usage?cedar_ember=1&skip_spend=1"
+	claudeUsageURLAlt     = "https://api.anthropic.com/api/oauth/usage?at_wall=1&skip_spend=1"
 )
 
 func (c *Client) fetchClaudeUsageRaw(ctx context.Context, endpoint string, credential accounts.Credential) ([]byte, error) {
@@ -35,6 +39,17 @@ func (c *Client) fetchClaudeUsageRaw(ctx context.Context, endpoint string, crede
 func (c *Client) claudeUsage(ctx context.Context, credential accounts.Credential) (Usage, error) {
 	raw, err := c.fetchClaudeUsageRaw(ctx, claudeUsageURLPrimary, credential)
 	if err != nil {
+		// Only fall back to at_wall when cedar_ember is rejected as a bad request; never retry
+		// 401/403/429/5xx to avoid amplifying auth or rate-limit pressure.
+		var rejected *UpstreamError
+		if errors.As(err, &rejected) && rejected.Status == http.StatusBadRequest {
+			altRaw, altErr := c.fetchClaudeUsageRaw(ctx, claudeUsageURLAlt, credential)
+			if altErr != nil {
+				return Usage{}, altErr
+			}
+			usage, _, parseErr := parseClaudeUsagePayload(altRaw)
+			return usage, parseErr
+		}
 		return Usage{}, err
 	}
 	usage, hasValue, err := parseClaudeUsagePayload(raw)
@@ -44,6 +59,12 @@ func (c *Client) claudeUsage(ctx context.Context, credential accounts.Credential
 	if !hasValue {
 		if altRaw, altErr := c.fetchClaudeUsageRaw(ctx, claudeUsageURLAlt, credential); altErr == nil {
 			if altUsage, altHasValue, parseErr := parseClaudeUsagePayload(altRaw); parseErr == nil && altHasValue {
+				if altUsage.ResetCredits == nil && usage.ResetCredits != nil {
+					altUsage.ResetCredits = usage.ResetCredits
+				}
+				if len(altUsage.ResetGrants) == 0 && len(usage.ResetGrants) > 0 {
+					altUsage.ResetGrants = usage.ResetGrants
+				}
 				return altUsage, nil
 			}
 		}
@@ -118,6 +139,7 @@ func parseClaudeUsagePayload(raw []byte) (Usage, bool, error) {
 			}
 			if len(main.Windows) > 0 {
 				result.Limits = append([]UsageLimit{main}, result.Limits...)
+				applyClaudeResetGrants(&result, payload["cedar_ember"], result.UpdatedAt)
 				return result, hasValue, nil
 			}
 		}
@@ -176,7 +198,140 @@ func parseClaudeUsagePayload(raw []byte) (Usage, bool, error) {
 	if len(main.Windows) > 0 {
 		result.Limits = append([]UsageLimit{main}, result.Limits...)
 	}
+	applyClaudeResetGrants(&result, payload["cedar_ember"], result.UpdatedAt)
 	return result, hasValue, nil
+}
+
+// applyClaudeResetGrants extracts read-only banked limit-reset metadata from Anthropic's
+// cedar_ember block. Malformed or absent cedar_ember metadata must never invalidate quota data.
+func applyClaudeResetGrants(result *Usage, raw json.RawMessage, now int64) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || trimmed[0] != '{' {
+		return
+	}
+	var block struct {
+		Eligible *bool `json:"eligible"`
+		Grants   *[]struct {
+			ID               string          `json:"id"`
+			Label            string          `json:"label"`
+			ResetsTotal      int64           `json:"resets_total"`
+			ResetsLeft       int64           `json:"resets_left"`
+			StartsAt         json.RawMessage `json:"starts_at"`
+			EndsAt           json.RawMessage `json:"ends_at"`
+			UsableNow        bool            `json:"usable_now"`
+			UseRequiresLimit bool            `json:"use_requires_limit"`
+			Paused           bool            `json:"paused"`
+			Clears           json.RawMessage `json:"clears"`
+		} `json:"grants"`
+	}
+	if json.Unmarshal(trimmed, &block) != nil {
+		return
+	}
+	if block.Grants == nil && (block.Eligible == nil || !*block.Eligible) {
+		return
+	}
+	if block.Eligible != nil && !*block.Eligible && (block.Grants == nil || len(*block.Grants) == 0) {
+		return
+	}
+	var available int64
+	grants := make([]ResetGrant, 0)
+	if block.Grants != nil {
+		limit := min(len(*block.Grants), 64)
+		for i := range limit {
+			item := (*block.Grants)[i]
+			if item.ResetsLeft < 0 || item.ResetsTotal < 0 {
+				continue
+			}
+			startsAt, err := subscriptionResetAt(item.StartsAt)
+			if err != nil {
+				startsAt = nil
+			}
+			endsAt, err := subscriptionResetAt(item.EndsAt)
+			if err != nil {
+				endsAt = nil
+			}
+			id := cleanBoundedText(item.ID, 256)
+			if id == "" {
+				id = "grant-" + strconv.Itoa(i+1)
+			}
+			grant := ResetGrant{
+				ID:               id,
+				Label:            cleanBoundedText(item.Label, 256),
+				ResetsTotal:      max(item.ResetsTotal, item.ResetsLeft),
+				ResetsLeft:       item.ResetsLeft,
+				StartsAt:         startsAt,
+				EndsAt:           endsAt,
+				UsableNow:        item.UsableNow,
+				UseRequiresLimit: item.UseRequiresLimit,
+				Paused:           item.Paused,
+				Clears:           parseGrantClears(item.Clears),
+			}
+			expired := grant.EndsAt != nil && *grant.EndsAt <= now
+			if !grant.Paused && !expired && grant.ResetsLeft > 0 {
+				available += grant.ResetsLeft
+			}
+			grants = append(grants, grant)
+		}
+	}
+	sort.Slice(grants, func(i, j int) bool {
+		a, b := grants[i], grants[j]
+		aActive := !a.Paused && a.ResetsLeft > 0 && (a.EndsAt == nil || *a.EndsAt > now)
+		bActive := !b.Paused && b.ResetsLeft > 0 && (b.EndsAt == nil || *b.EndsAt > now)
+		if aActive != bActive {
+			return aActive
+		}
+		if (a.EndsAt == nil) != (b.EndsAt == nil) {
+			return a.EndsAt != nil
+		}
+		if a.EndsAt != nil && *a.EndsAt != *b.EndsAt {
+			return *a.EndsAt < *b.EndsAt
+		}
+		return a.ID < b.ID
+	})
+	result.ResetCredits = &available
+	if len(grants) > 0 {
+		result.ResetGrants = grants
+	}
+}
+
+func parseGrantClears(raw json.RawMessage) []string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	var list []string
+	if json.Unmarshal(trimmed, &list) == nil {
+		out := make([]string, 0, min(len(list), 16))
+		for _, item := range list {
+			if len(out) >= 16 {
+				break
+			}
+			if cleaned := cleanBoundedText(item, 64); cleaned != "" {
+				out = append(out, cleaned)
+			}
+		}
+		return out
+	}
+	var single string
+	if json.Unmarshal(trimmed, &single) == nil {
+		if cleaned := cleanBoundedText(single, 64); cleaned != "" {
+			return []string{cleaned}
+		}
+	}
+	return nil
+}
+
+func cleanBoundedText(value string, maxLen int) string {
+	value = strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, value))
+	if len(value) > maxLen {
+		value = value[:maxLen]
+	}
+	return value
 }
 
 func (c *Client) antigravityUsage(ctx context.Context, credential accounts.Credential) (Usage, error) {

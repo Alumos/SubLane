@@ -98,6 +98,40 @@ export function importAccount(input: {
   })
 }
 
+const batchImportItemResultSchema = z.object({
+  index: z.number().int().nonnegative(),
+  name: z.string(),
+  provider: z.string(),
+  format: z.string().optional().default(''),
+  status: z.enum(['imported', 'skipped', 'failed']),
+  refreshed: z.boolean().optional().default(false),
+  error: z.string().optional().default(''),
+  account: accountSchema.optional(),
+})
+const batchImportResponseSchema = z.object({
+  imported: z.number().int().nonnegative(),
+  skipped: z.number().int().nonnegative(),
+  failed: z.number().int().nonnegative(),
+  results: z.array(batchImportItemResultSchema),
+})
+export type BatchImportResponse = z.infer<typeof batchImportResponseSchema>
+
+export function importAccountBatch(input: {
+  provider?: SubscriptionProvider
+  proxy_id?: string
+  auth_json?: string
+  items?: {
+    name?: string
+    provider?: SubscriptionProvider
+    auth_json: string
+  }[]
+}) {
+  return request('/api/accounts/import/batch', batchImportResponseSchema, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  })
+}
+
 export function beginAuthorization(input: {
   provider?: SubscriptionProvider
   name: string
@@ -238,12 +272,16 @@ const messages = {
   upstream_unavailable: 'accountUpstreamUnavailable',
   upstream_rejected_request: 'accountCheckFailed',
   upstream_rate_limited: 'accountRateLimited',
+  egress_blocked: 'accountEgressBlocked',
 } as const
-export function accountErrorKey(error: unknown) {
-  const code = error instanceof ApiError ? error.code : ''
+export function accountErrorCodeKey(code: string) {
   return Object.hasOwn(messages, code)
     ? messages[code as keyof typeof messages]
     : 'accountActionFailed'
+}
+export function accountErrorKey(error: unknown) {
+  const code = error instanceof ApiError ? error.code : ''
+  return accountErrorCodeKey(code)
 }
 
 export function pollAuthorization(state: string, signal: AbortSignal) {

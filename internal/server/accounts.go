@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -36,6 +37,7 @@ func (h *accountHTTP) register(router chi.Router) {
 		accounts.Post("/{id}/share-device", h.shareDevice)
 		accounts.Post("/{id}/resume", h.resume)
 		accounts.Post("/import", h.importCredential)
+		accounts.Post("/import/batch", h.importBatch)
 		accounts.Post("/api-key", h.saveAPIKey)
 		accounts.Post("/oauth", h.beginOAuth)
 		accounts.Post("/oauth/complete", h.finishOAuth)
@@ -82,6 +84,15 @@ func (h *accountHTTP) list(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"accounts": subscriptions})
 }
 
+func (h *accountHTTP) importRefresher(proxyID, replaceID string) func(context.Context, accounts.Credential) (accounts.Credential, error) {
+	if h.gateway == nil {
+		return nil
+	}
+	return func(ctx context.Context, partial accounts.Credential) (accounts.Credential, error) {
+		return h.gateway.RefreshForImport(ctx, partial, proxyID, replaceID)
+	}
+}
+
 func (h *accountHTTP) importCredential(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		Name      string `json:"name"`
@@ -93,7 +104,15 @@ func (h *accountHTTP) importCredential(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONLimit(w, r, &input, 128<<10) {
 		return
 	}
-	account, err := h.service.ImportProviderWithProxy(r.Context(), input.Provider, input.Name, []byte(input.AuthJSON), input.ReplaceID, input.ProxyID)
+	account, _, err := h.service.ImportProviderWithRefresher(
+		r.Context(),
+		input.Provider,
+		input.Name,
+		[]byte(input.AuthJSON),
+		input.ReplaceID,
+		input.ProxyID,
+		h.importRefresher(input.ProxyID, input.ReplaceID),
+	)
 	if err != nil {
 		accountError(w, err)
 		return
@@ -102,6 +121,155 @@ func (h *accountHTTP) importCredential(w http.ResponseWriter, r *http.Request) {
 	if h.gateway != nil {
 		_, _ = h.gateway.AccountCatalog(r.Context(), account.ID, false)
 	}
+}
+
+func (h *accountHTTP) importBatch(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Provider string `json:"provider"`
+		ProxyID  string `json:"proxy_id"`
+		AuthJSON string `json:"auth_json"`
+		Items    []struct {
+			Name     string `json:"name"`
+			Provider string `json:"provider"`
+			AuthJSON string `json:"auth_json"`
+		} `json:"items"`
+	}
+	if !decodeJSONLimit(w, r, &input, accounts.MaxBatchImportBytes+64<<10) {
+		return
+	}
+	if input.Provider != "" && !accounts.SubscriptionProvider(input.Provider) {
+		accountError(w, accounts.ErrInput)
+		return
+	}
+	if input.ProxyID != "" {
+		if _, err := h.service.ProxyURL(r.Context(), input.ProxyID); err != nil {
+			accountError(w, err)
+			return
+		}
+	}
+
+	type batchEntry struct {
+		index    int
+		name     string
+		provider string
+		format   string
+		parsed   accounts.ParsedImport
+		parseErr error
+	}
+	var entries []batchEntry
+	if len(input.Items) > 0 {
+		if len(input.Items) > accounts.MaxBatchImportItems {
+			accountError(w, accounts.ErrLimit)
+			return
+		}
+		for i, item := range input.Items {
+			provider := item.Provider
+			if provider == "" {
+				provider = input.Provider
+			}
+			parsed, err := accounts.ParseImport(provider, []byte(item.AuthJSON))
+			name := item.Name
+			if name == "" {
+				name = parsed.Name
+			}
+			entries = append(entries, batchEntry{
+				index:    i,
+				name:     name,
+				provider: parsed.Provider,
+				format:   parsed.Format,
+				parsed:   parsed,
+				parseErr: err,
+			})
+		}
+	} else if input.AuthJSON != "" {
+		candidates, err := accounts.ParseImportBatch(input.Provider, []byte(input.AuthJSON))
+		if err != nil {
+			accountError(w, err)
+			return
+		}
+		for _, c := range candidates {
+			entries = append(entries, batchEntry{
+				index:    c.Index,
+				name:     c.Name,
+				provider: c.Provider,
+				format:   c.Format,
+				parsed: accounts.ParsedImport{
+					Provider:     c.Provider,
+					Name:         c.Name,
+					Format:       c.Format,
+					Credential:   c.Credential,
+					NeedsRefresh: c.NeedsRefresh,
+				},
+				parseErr: c.Err,
+			})
+		}
+	} else {
+		accountError(w, accounts.ErrInput)
+		return
+	}
+
+	type itemResult struct {
+		Index     int               `json:"index"`
+		Name      string            `json:"name"`
+		Provider  string            `json:"provider"`
+		Format    string            `json:"format,omitempty"`
+		Status    string            `json:"status"`
+		Refreshed bool              `json:"refreshed,omitempty"`
+		Error     string            `json:"error,omitempty"`
+		Account   *accounts.Account `json:"account,omitempty"`
+	}
+	results := make([]itemResult, 0, len(entries))
+	importedCount, skippedCount, failedCount := 0, 0, 0
+	refresher := h.importRefresher(input.ProxyID, "")
+
+	for _, entry := range entries {
+		res := itemResult{
+			Index:    entry.index,
+			Name:     entry.name,
+			Provider: entry.provider,
+			Format:   entry.format,
+		}
+		if entry.parseErr != nil {
+			_, code := accountErrorStatus(entry.parseErr)
+			res.Status = "failed"
+			res.Error = code
+			failedCount++
+			results = append(results, res)
+			continue
+		}
+		account, refreshed, err := h.service.SaveParsedImport(r.Context(), entry.name, entry.parsed, "", input.ProxyID, refresher)
+		if err != nil {
+			_, code := accountErrorStatus(err)
+			if errors.Is(err, accounts.ErrDuplicate) {
+				res.Status = "skipped"
+				res.Error = code
+				skippedCount++
+			} else {
+				res.Status = "failed"
+				res.Error = code
+				failedCount++
+			}
+			results = append(results, res)
+			continue
+		}
+		res.Status = "imported"
+		res.Refreshed = refreshed
+		res.Name = account.Name
+		res.Provider = account.Provider
+		res.Account = &account
+		importedCount++
+		results = append(results, res)
+		if h.gateway != nil {
+			_, _ = h.gateway.AccountCatalog(r.Context(), account.ID, false)
+		}
+	}
+
+	writeJSON(w, 200, map[string]any{
+		"imported": importedCount,
+		"skipped":  skippedCount,
+		"failed":   failedCount,
+		"results":  results,
+	})
 }
 
 func (h *accountHTTP) saveAPIKey(w http.ResponseWriter, r *http.Request) {
@@ -362,10 +530,19 @@ func (h *accountHTTP) readUsage(w http.ResponseWriter, r *http.Request, force bo
 	writeJSON(w, 200, usage)
 }
 
-func accountError(w http.ResponseWriter, err error) {
+func accountErrorStatus(err error) (int, string) {
 	status, code := 503, "unavailable"
 	var rejected *upstream.UpstreamError
+	var guard *upstream.ClaudeGuardError
 	switch {
+	case errors.As(err, &guard):
+		status, code = guard.Status, guard.Code
+		if status == 0 {
+			status = 503
+		}
+		if code == "" {
+			code = "egress_blocked"
+		}
 	case errors.Is(err, resets.ErrInput):
 		status, code = 400, err.Error()
 	case errors.Is(err, resets.ErrBusy), errors.Is(err, resets.ErrNoPending):
@@ -427,8 +604,16 @@ func accountError(w http.ResponseWriter, err error) {
 		}
 		if rejected.Status == 429 {
 			status, code = 429, "upstream_rate_limited"
-			retryAfter(w, rejected.RetryAfter)
 		}
+	}
+	return status, code
+}
+
+func accountError(w http.ResponseWriter, err error) {
+	status, code := accountErrorStatus(err)
+	var rejected *upstream.UpstreamError
+	if errors.As(err, &rejected) && rejected.Status == 429 {
+		retryAfter(w, rejected.RetryAfter)
 	}
 	writeJSON(w, status, map[string]string{"error": code})
 }
