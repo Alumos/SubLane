@@ -58,7 +58,7 @@ func (c *Client) Messages(ctx context.Context, credential accounts.Credential, r
 	}
 	_ = json.Unmarshal(raw, &input)
 	// Preserve native content (including signatures, cache controls and tools) through the SDK's Claude path.
-	response, err := c.runSDK(ctx, credential, raw, headers, exec.Options{Stream: input.Stream, SourceFormat: translator.FormatClaude, ResponseFormat: translator.FormatClaude})
+	response, err := c.runSDK(ctx, credential, raw, headers, exec.Options{Stream: input.Stream, SourceFormat: translator.FormatClaude, ResponseFormat: translator.FormatClaude}, nil)
 	if err != nil {
 		return nil, err
 	}

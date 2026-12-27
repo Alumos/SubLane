@@ -178,8 +178,23 @@ func (h *keyHTTP) proxy(w http.ResponseWriter, r *http.Request, kind gateway.Kin
 		return
 	}
 	controller := http.NewResponseController(w)
-	r.Body = http.MaxBytesReader(w, r.Body, h.gateway.MaxRequestBody())
-	raw, err := readRequestBody(controller, r.Body)
+	limit := h.gateway.MaxRequestBody()
+	if r.ContentLength > limit {
+		recordRejection("request_too_large")
+		writeError(w, 413, "request_too_large")
+		return
+	}
+	body := h.budgetReader(http.MaxBytesReader(w, r.Body, limit))
+	defer body.release()
+	var raw []byte
+	if err = body.reserve(r.ContentLength); err == nil {
+		raw, err = readRequestBody(controller, body)
+	}
+	if errors.Is(err, gateway.ErrBusy) {
+		recordRejection("gateway_busy")
+		fail(w, err)
+		return
+	}
 	if err != nil {
 		var limit *http.MaxBytesError
 		if errors.As(err, &limit) {
@@ -233,6 +248,11 @@ func (h *keyHTTP) proxy(w http.ResponseWriter, r *http.Request, kind gateway.Kin
 			fail(w, err)
 			return
 		}
+	}
+	if err := body.reserve(int64(len(raw))); err != nil {
+		recordRejection("gateway_busy")
+		fail(w, err)
+		return
 	}
 	if json.Unmarshal(raw, &flags) != nil {
 		logGatewayRejection(r.Context(), "http", "request_flags", upstream.ErrInput)

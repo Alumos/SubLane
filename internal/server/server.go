@@ -36,6 +36,7 @@ import (
 )
 
 type Options struct {
+	BodyBudget         *BodyBudget
 	Demo               *DemoCredentials
 	DataDir            string
 	CredentialsKeyFile string
@@ -94,7 +95,10 @@ func New(o Options) http.Handler {
 	}
 	login := &authHTTP{demo: o.Demo, audit: o.Audit, service: o.Auth, tenants: o.Tenants, timeZone: o.TimeZone, tenantID: tenantID, publicURL: o.PublicURL, limiter: loginLimiter, enrollmentLimiter: enrollmentLimiter, trustedProxies: o.TrustedProxies}
 	login.turnstile = o.Turnstile
-	keys := &keyHTTP{groups: o.Groups, service: o.Keys, gateway: o.Gateway, publicURL: o.PublicURL, sockets: make(chan struct{}, 8)}
+	if o.BodyBudget == nil {
+		o.BodyBudget = &BodyBudget{}
+	}
+	keys := &keyHTTP{budget: o.BodyBudget, groups: o.Groups, service: o.Keys, gateway: o.Gateway, publicURL: o.PublicURL, sockets: make(chan struct{}, 8)}
 	accountManagement := &accountHTTP{service: o.Accounts, oauth: o.OAuth, gateway: o.Gateway, resets: o.ResetCredits, tenantID: tenantID}
 	memberManagement := &memberHTTP{gateway: o.Gateway}
 	allocationManagement := &allocationHTTP{gateway: o.Gateway}

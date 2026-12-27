@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -149,5 +150,63 @@ func TestWebsocketPrewarmAndPerTurnKeyRevocation(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("revoked key rejection was not logged")
+	}
+}
+
+func TestUploadsShareBudgetAcrossTransports(t *testing.T) {
+	f := newForwardFixture(t, func(w http.ResponseWriter, r *http.Request) { t.Error("overloaded request reached upstream") })
+	budget := &BodyBudget{}
+	server := httptest.NewServer(New(Options{Keys: f.keys, Gateway: f.forwarding, BodyBudget: budget}))
+	defer server.Close()
+	other := httptest.NewServer(New(Options{Keys: f.keys, Gateway: f.forwarding, BodyBudget: budget}))
+	defer other.Close()
+	headers := http.Header{"Authorization": {"Bearer " + f.secret}, "Content-Type": {"application/json"}}
+	conn, _, err := websocket.DefaultDialer.Dial(strings.Replace(other.URL, "http://", "ws://", 1)+"/v1/responses", headers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	reader, writer := io.Pipe()
+	defer writer.Close()
+	r := httptest.NewRequest("POST", "/v1/responses", reader)
+	r.Header = headers.Clone()
+	r.ContentLength = f.forwarding.MaxRequestBody()
+	done := make(chan struct{})
+	go func() { defer close(done); server.Config.Handler.ServeHTTP(httptest.NewRecorder(), r) }()
+	if _, err = writer.Write([]byte("{")); err != nil {
+		t.Fatal(err)
+	}
+	small := httptest.NewRequest("POST", "/v1/responses", strings.NewReader("{"))
+	small.Header = headers.Clone()
+	reply := httptest.NewRecorder()
+	other.Config.Handler.ServeHTTP(reply, small)
+	if reply.Code != 400 {
+		t.Errorf("large upload starved small requests: %d", reply.Code)
+	}
+	large := strings.Repeat(" ", 128<<10) + "{"
+	chunked := httptest.NewRequest("POST", "/v1/responses", strings.NewReader(large))
+	chunked.ContentLength = -1
+	chunked.Header = headers.Clone()
+	w := httptest.NewRecorder()
+	other.Config.Handler.ServeHTTP(w, chunked)
+	if w.Code != 429 || !strings.Contains(w.Body.String(), "gateway_busy") {
+		t.Errorf("chunked request: %d", w.Code)
+	}
+	if err = conn.WriteMessage(websocket.TextMessage, []byte(large)); err != nil {
+		t.Fatal(err)
+	}
+	_, data, err := conn.ReadMessage()
+	if err != nil || !strings.Contains(string(data), "gateway_busy") {
+		t.Error("websocket ignored concurrent upload", err)
+	}
+	writer.CloseWithError(io.ErrUnexpectedEOF)
+	<-done
+	if err = conn.WriteMessage(websocket.TextMessage, []byte(large)); err != nil {
+		t.Fatal(err)
+	}
+	_, data, err = conn.ReadMessage()
+	if err != nil || strings.Contains(string(data), "gateway_busy") {
+		t.Error("failed upload leaked budget", err)
 	}
 }

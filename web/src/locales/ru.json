@@ -793,7 +793,7 @@
   "callbackURL": "Callback URL",
   "callbackHint": "После входа в систему страница localhost может не загружаться. Скопируйте ее полный адрес из адресной строки браузера и вставьте его здесь.",
   "completeAuthorization": "Полное разрешение",
-  "deviceAuthorizationInstructions": "Открой. Grok Страница авторизации и утвердите код устройства. Это окно автоматически подключит вашу учетную запись.",
+  "deviceAuthorizationInstructions": "Открой. {{provider}} Страница авторизации и утвердите код устройства. Это окно автоматически подключит вашу учетную запись.",
   "deviceCode": "Код устройства",
   "deviceAuthorizationWaiting": "В ожидании одобрения в вашем браузере...",
   "authorizationInstructions": "Откройте страницу авторизации провайдера, войдите, а затем вернитесь сюда с полным URL-адресом обратного вызова.",
@@ -1050,7 +1050,7 @@
   "viewAccounts": "Просмотр счетов",
   "accountsTitle": "Аккаунты подписок",
   "accountEmptyTitle": "Нет подписных аккаунтов",
-  "accountEmptyDescription": "Соединить Codex, Claude, Antigravity или Grok с OAuth или полномочия JSONУправляй. API ключи и конечные точки под API каналов.",
+  "accountEmptyDescription": "Подключите подписку через OAuth. Некоторые провайдеры также принимают данные в формате JSON. Управляйте ключами и адресами в разделе каналов API.",
   "providerDisabled": "Этот провайдер временно отключен.",
   "backToOverview": "Вернуться к обзору",
   "appearance": "Внешний вид",
@@ -1744,5 +1744,10 @@
   "claudeResetCardPaused": "Приостановлено",
   "claudeResetCardRequiresLimit": "Требуется достичь лимита",
   "claudeResetCardRemaining": "Осталось {{left}} / {{total}}",
-  "claudeResetCardsReadOnlyHint": "Обнаружение только для чтения через проверку квоты. Чтобы избежать риска блокировки, активируйте сброс вручную в Настройках Claude → Использование."
+  "claudeResetCardsReadOnlyHint": "Обнаружение только для чтения через проверку квоты. Чтобы избежать риска блокировки, активируйте сброс вручную в Настройках Claude → Использование.",
+  "usageCustomDates": "Выбрать даты",
+  "usageStartDate": "Дата начала",
+  "usageEndDate": "Дата окончания",
+  "usageDateZone": "Даты указаны в часовом поясе {{zone}}.",
+  "usageExportKeyLimit": "Слишком много ключей API для экспорта. Сократите период или выберите один ключ."
 }

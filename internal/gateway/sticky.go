@@ -121,47 +121,60 @@ func codexTurns(headers http.Header, input map[string]json.RawMessage) []codexTu
 	return turns
 }
 
+// Only the first 100 bytes enter the session hash. Decode text fields
+// selectively so image URLs and binary parts never become Go strings.
+type sessionText string
+
+func (s *sessionText) UnmarshalJSON(raw []byte) error {
+	*s = ""
+	if raw[0] == '"' {
+		var text string
+		if json.Unmarshal(raw, &text) == nil {
+			*s = sessionText(text[:min(100, len(text))])
+		}
+		return nil
+	}
+	var parts []struct {
+		Text json.RawMessage `json:"text"`
+	}
+	if json.Unmarshal(raw, &parts) != nil {
+		return nil
+	}
+	for _, part := range parts {
+		var piece string
+		if json.Unmarshal(part.Text, &piece) == nil {
+			*s += sessionText(piece[:min(100-len(*s), len(piece))])
+			if len(*s) == 100 {
+				break
+			}
+		}
+	}
+	return nil
+}
+
 // messageSession hashes the system prompt and first user message, following CLIProxyAPI's fallback.
 // Later turns keep the same opening, so a conversation retains one key without an explicit session.
 func messageSession(input map[string]json.RawMessage, kind Kind) string {
 	system, user := "", ""
-	text := func(raw json.RawMessage, field string) string {
-		var value string
-		if json.Unmarshal(raw, &value) == nil {
-			return value
-		}
-		var parts []map[string]json.RawMessage
-		if json.Unmarshal(raw, &parts) != nil {
-			return ""
-		}
-		var builder strings.Builder
-		for _, part := range parts {
-			var piece string
-			if json.Unmarshal(part[field], &piece) == nil && piece != "" {
-				builder.WriteString(piece)
-			}
-		}
-		return builder.String()
-	}
 	type item struct {
-		Type    string          `json:"type"`
-		Role    string          `json:"role"`
-		Content json.RawMessage `json:"content"`
-		Parts   json.RawMessage `json:"parts"`
+		Type    string      `json:"type"`
+		Role    string      `json:"role"`
+		Content sessionText `json:"content"`
+		Parts   sessionText `json:"parts"`
 	}
 	var items []item
 	switch {
 	case kind.IsGemini():
 		var instruction struct {
-			Parts json.RawMessage `json:"parts"`
+			Parts sessionText `json:"parts"`
 		}
 		if json.Unmarshal(input["systemInstruction"], &instruction) == nil {
-			system = text(instruction.Parts, "text")
+			system = string(instruction.Parts)
 		}
 		_ = json.Unmarshal(input["contents"], &items)
 		for _, value := range items {
 			if value.Role == "user" {
-				user = text(value.Parts, "text")
+				user = string(value.Parts)
 				break
 			}
 		}
@@ -172,7 +185,7 @@ func messageSession(input map[string]json.RawMessage, kind Kind) string {
 			if value.Type != "" && value.Type != "message" {
 				continue
 			}
-			content := text(value.Content, "text")
+			content := string(value.Content)
 			if (value.Role == "system" || value.Role == "developer") && system == "" {
 				system = content
 			} else if value.Role == "user" && content != "" {
@@ -185,10 +198,12 @@ func messageSession(input map[string]json.RawMessage, kind Kind) string {
 			user = prompt
 		}
 	default:
-		system = text(input["system"], "text")
+		var instruction sessionText
+		_ = json.Unmarshal(input["system"], &instruction)
+		system = string(instruction)
 		_ = json.Unmarshal(input["messages"], &items)
 		for _, value := range items {
-			content := text(value.Content, "text")
+			content := string(value.Content)
 			if value.Role == "system" && system == "" {
 				system = content
 			} else if value.Role == "user" && content != "" {

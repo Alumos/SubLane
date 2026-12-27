@@ -129,12 +129,35 @@ func TestKeyUsageCostsAndStatisticsKeyAccountBreakdowns(t *testing.T) {
 		t.Fatalf("unexpected Codex US account breakdown: %+v", accByID["acc-codex-1"])
 	}
 
-	// 3. Personal key-filtered statistics keep matching account breakdown.
+	// 3. Personal key-filtered statistics keep matching account breakdown and omit keys unless requested.
 	keyStats, err := svc.UserKeyStatistics(ctx, 1, 10, 7)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if keyStats.Totals.EstimatedCostMicroUSD != 3_960_000 || len(keyStats.Accounts) != 1 || keyStats.Accounts[0].ID != "acc-claude-1" {
-		t.Fatalf("unexpected key-filtered stats: totals=%+v accounts=%+v", keyStats.Totals, keyStats.Accounts)
+	if keyStats.Totals.EstimatedCostMicroUSD != 3_960_000 || len(keyStats.Keys) != 0 || len(keyStats.Accounts) != 1 || keyStats.Accounts[0].ID != "acc-claude-1" {
+		t.Fatalf("unexpected key-filtered stats: totals=%+v keys=%+v accounts=%+v", keyStats.Totals, keyStats.Keys, keyStats.Accounts)
+	}
+
+	// 4. Personal statistics omit keys by default and include full cost-enriched keys when includeKeys=true.
+	personalDefault, err := svc.PersonalStatistics(ctx, 1, 0, StatisticsPeriod{Days: 7}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(personalDefault.Keys) != 0 {
+		t.Fatalf("expected personal default stats to omit keys, got %+v", personalDefault.Keys)
+	}
+	personalKeys, err := svc.PersonalStatistics(ctx, 1, 0, StatisticsPeriod{Days: 7}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(personalKeys.Keys) != 2 {
+		t.Fatalf("expected 2 personal key rows with includeKeys=true, got %+v", personalKeys.Keys)
+	}
+	keyByID := map[string]Statistic{}
+	for _, k := range personalKeys.Keys {
+		keyByID[k.ID] = k
+	}
+	if keyByID["10"].EstimatedCostMicroUSD != 3_960_000 || keyByID["11"].EstimatedCostMicroUSD != 1_500_000 {
+		t.Fatalf("unexpected personal key cost enrichment: %+v", personalKeys.Keys)
 	}
 }

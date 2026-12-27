@@ -70,6 +70,8 @@ func (c *Client) Usage(ctx context.Context, credential accounts.Credential) (Usa
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	switch credential.Kind() {
+	case "google-ultra":
+		return c.ultraUsage(ctx, credential)
 	case "xai":
 		return c.grokUsage(ctx, credential)
 	case "claude":

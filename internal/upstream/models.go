@@ -56,6 +56,12 @@ func (c *Client) providerModels(ctx context.Context, credential accounts.Credent
 	if credential.Kind() == "openai" {
 		return c.channelModels(ctx, credential)
 	}
+	if credential.Kind() == "google-ultra" {
+		return c.ultraModels()
+	}
+	if credential.Kind() == "copilot" {
+		return c.copilotModels(ctx, credential)
+	}
 	endpoint, method := "https://api.anthropic.com/v1/models?limit=1000", "GET"
 	if credential.Kind() == "antigravity" {
 		endpoint, method = "https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels", "POST"

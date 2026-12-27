@@ -42,6 +42,7 @@ import {
 const MAX_IMPORT_BYTES = 2 * 1024 * 1024
 
 type Props = {
+  ultraEnabled: boolean
   account?: Account
   onClose: () => void
   onCreated: () => Promise<void>
@@ -49,15 +50,20 @@ type Props = {
 }
 
 export function ConnectAccount({
+  ultraEnabled,
   account,
   onClose,
   onCreated,
   restoreFocus,
 }: Props) {
   const { t } = useTranslation()
+  const choices = providers.filter(
+    (id) => id !== 'google-ultra' || ultraEnabled,
+  )
   const [provider, setProvider] = useState<Provider>(
     account?.provider ?? 'codex',
   )
+  const canImport = provider !== 'copilot' && provider !== 'google-ultra'
   const [method, setMethod] = useState<'oauth' | 'import'>('oauth')
   const [name, setName] = useState(account?.name ?? '')
   const [proxyID, setProxyID] = useState(account?.proxy_id ?? '')
@@ -431,12 +437,13 @@ export function ConnectAccount({
           <DialogDescription>
             {t(
               method === 'oauth'
-                ? provider === 'xai'
+                ? provider === 'xai' || provider === 'copilot'
                   ? 'deviceAuthorizationInstructions'
                   : 'authorizationInstructions'
                 : provider === 'codex'
                   ? 'accountImportDescription'
                   : 'providerImportDescription',
+              { provider: providerLabels[provider] },
             )}
           </DialogDescription>
         </DialogHeader>
@@ -505,9 +512,9 @@ export function ConnectAccount({
               <div
                 role="group"
                 aria-labelledby="provider-label"
-                className="grid grid-cols-2 gap-2 sm:grid-cols-4"
+                className="grid grid-cols-2 gap-2 sm:grid-cols-3"
               >
-                {providers.map((id) => (
+                {choices.map((id) => (
                   <Button
                     key={id}
                     type="button"
@@ -519,6 +526,11 @@ export function ConnectAccount({
                     onClick={() => {
                       if (provider === id) return
                       setProvider(id)
+                      if (id === 'copilot' || id === 'google-ultra') {
+                        setMethod('oauth')
+                        setIsBatchMode(false)
+                        setPreviewItems([])
+                      }
                       if (!isBatchMode) {
                         setAuthJSON('')
                         setPreviewItems([])
@@ -531,7 +543,7 @@ export function ConnectAccount({
                     }}
                   >
                     <ProviderLogo provider={id} />
-                    <span className="text-xs leading-5">
+                    <span className="whitespace-normal text-xs leading-5">
                       {id === 'antigravity'
                         ? 'Antigravity'
                         : providerLabels[id]}
@@ -585,7 +597,7 @@ export function ConnectAccount({
                 </p>
               </div>
             )}
-            {!begin.data && (
+            {!begin.data && canImport && (
               <div
                 role="group"
                 aria-label={t('connectionMethod')}

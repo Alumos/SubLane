@@ -40,7 +40,12 @@ type Authorization struct {
 	ExpiresAt   int64  `json:"expires_at"`
 }
 
+type ultraProvider interface {
+	BeginUltra(context.Context, string) (*upstream.UltraLogin, error)
+}
+
 type pending struct {
+	ultra                                        *upstream.UltraLogin
 	device                                       string
 	interval                                     int64
 	nextPoll                                     time.Time
@@ -105,10 +110,23 @@ func (f *Flow) BeginProviderWithProxy(ctx context.Context, provider, session, na
 	state, verifier := randomToken(), randomToken()
 	expires := f.now().Add(10 * time.Minute)
 	entry := pending{provider: provider, owner: owner, verifier: verifier, name: name, replaceID: replaceID, proxyID: proxyID, expires: expires}
+	if provider == "google-ultra" {
+		p, ok := f.provider.(ultraProvider)
+		if !ok {
+			return Authorization{}, accounts.ErrProviderDisabled
+		}
+		entry.ultra, err = p.BeginUltra(ctx, state)
+		if err != nil {
+			return Authorization{}, err
+		}
+	}
 	if err := f.reserve(state, entry); err != nil {
 		return Authorization{}, err
 	}
-	if provider == "xai" {
+	if entry.ultra != nil {
+		return Authorization{URL: entry.ultra.URL, CallbackURL: upstream.RedirectURI(provider), State: state, ExpiresAt: expires.Unix()}, nil
+	}
+	if provider == "xai" || provider == "copilot" {
 		return f.beginDevice(ctx, session, state, entry)
 	}
 	challenge := sha256.Sum256([]byte(verifier))
@@ -145,7 +163,7 @@ func (f *Flow) Finish(ctx context.Context, session, state, callback string) (acc
 		f.mu.Unlock()
 		return accounts.Account{}, accounts.ErrProviderDisabled
 	}
-	if entry.provider == "xai" {
+	if entry.provider == "xai" || entry.provider == "copilot" {
 		f.mu.Unlock()
 		return accounts.Account{}, ErrCallback
 	}
@@ -198,7 +216,9 @@ func (f *Flow) Finish(ctx context.Context, session, state, callback string) (acc
 	}
 	ctx = upstream.WithProxyURL(ctx, address)
 	var credential accounts.Credential
-	if entry.provider == "codex" {
+	if entry.ultra != nil {
+		credential, err = entry.ultra.Complete(ctx, code)
+	} else if entry.provider == "codex" {
 		credential, err = f.provider.Exchange(ctx, code, entry.verifier)
 	} else {
 		credential, err = f.provider.(namedProvider).ExchangeFor(ctx, entry.provider, code, state, entry.verifier)

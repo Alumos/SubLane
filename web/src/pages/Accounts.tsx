@@ -292,6 +292,10 @@ export function Accounts() {
                           {t('accountScheduling')}
                         </DropdownMenuItem>
                         <DropdownMenuItem
+                          disabled={
+                            account.provider === 'google-ultra' &&
+                            !query.data.google_ultra_enabled
+                          }
                           className="[@media(pointer:coarse)]:min-h-11"
                           onSelect={() => {
                             clear()
@@ -512,6 +516,7 @@ export function Accounts() {
       )}
       {connecting && (
         <ConnectAccount
+          ultraEnabled={query.data?.google_ultra_enabled === true}
           account={connecting === 'new' ? undefined : connecting}
           onClose={() => setConnecting(null)}
           onCreated={invalidate}

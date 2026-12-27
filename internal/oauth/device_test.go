@@ -24,13 +24,13 @@ type fakeDeviceProvider struct {
 func (p *fakeDeviceProvider) BeginDevice(context.Context, string) (upstream.DeviceAuthorization, error) {
 	return upstream.DeviceAuthorization{DeviceCode: "synthetic-private-device", UserCode: "MOCK-CODE", URL: "https://auth.x.ai/device", ExpiresIn: 600, Interval: 5}, nil
 }
-func (p *fakeDeviceProvider) ExchangeDevice(context.Context, string, string) (accounts.Credential, error) {
+func (p *fakeDeviceProvider) ExchangeDevice(_ context.Context, provider, _ string) (accounts.Credential, error) {
 	p.polls++
 	if p.entered != nil {
 		close(p.entered)
 		<-p.release
 	}
-	return accounts.Credential{Provider: "xai", AccountID: "synthetic-subject", AccessToken: "synthetic-access", RefreshToken: "synthetic-refresh", ExpiresAt: time.Now().Add(time.Hour).Unix()}, p.result
+	return accounts.Credential{Provider: provider, AccountID: "synthetic-subject", AccessToken: "synthetic-access", RefreshToken: "synthetic-refresh", ExpiresAt: time.Now().Add(time.Hour).Unix()}, p.result
 }
 func deviceFlow(t *testing.T) (*Flow, *fakeDeviceProvider) {
 	t.Helper()
@@ -56,35 +56,37 @@ func deviceFlow(t *testing.T) (*Flow, *fakeDeviceProvider) {
 	return New(accounts.New(db, key), p), p
 }
 func TestDeviceFlowSessionBoundPacedAndSingleUse(t *testing.T) {
-	f, p := deviceFlow(t)
-	ctx := context.Background()
-	now := time.Now()
-	f.now = func() time.Time { return now }
-	a, err := f.BeginProvider(ctx, "xai", "synthetic-session", "Synthetic Grok", "")
-	if err != nil || a.UserCode != "MOCK-CODE" || a.CallbackURL != "" {
-		t.Fatal("device begin", err)
-	}
-	if _, err = f.PollDevice(ctx, "other-session", a.State); !errors.Is(err, ErrState) {
-		t.Fatal("foreign session accepted", err)
-	}
-	pending, err := f.PollDevice(ctx, "synthetic-session", a.State)
-	if err != nil || pending.Account != nil || p.polls != 0 {
-		t.Fatal("early poll reached provider", err)
-	}
-	now = now.Add(5 * time.Second)
-	p.result = &upstream.DevicePendingError{SlowDown: true}
-	pending, err = f.PollDevice(ctx, "synthetic-session", a.State)
-	if err != nil || pending.Interval != 10 || p.polls != 1 {
-		t.Fatal("slow_down ignored", err)
-	}
-	now = now.Add(10 * time.Second)
-	p.result = nil
-	result, err := f.PollDevice(ctx, "synthetic-session", a.State)
-	if err != nil || result.Account == nil || result.Account.Provider != "xai" {
-		t.Fatal("account not saved", err)
-	}
-	if _, err = f.PollDevice(ctx, "synthetic-session", a.State); !errors.Is(err, ErrState) {
-		t.Fatal("device replay accepted", err)
+	for _, provider := range []string{"xai", "copilot"} {
+		f, p := deviceFlow(t)
+		ctx := context.Background()
+		now := time.Now()
+		f.now = func() time.Time { return now }
+		a, err := f.BeginProvider(ctx, provider, "synthetic-session", "Synthetic device", "")
+		if err != nil || a.UserCode != "MOCK-CODE" || a.CallbackURL != "" {
+			t.Fatal("device begin", err)
+		}
+		if _, err = f.PollDevice(ctx, "other-session", a.State); !errors.Is(err, ErrState) {
+			t.Fatal("foreign session accepted", err)
+		}
+		pending, err := f.PollDevice(ctx, "synthetic-session", a.State)
+		if err != nil || pending.Account != nil || p.polls != 0 {
+			t.Fatal("early poll reached provider", err)
+		}
+		now = now.Add(5 * time.Second)
+		p.result = &upstream.DevicePendingError{SlowDown: true}
+		pending, err = f.PollDevice(ctx, "synthetic-session", a.State)
+		if err != nil || pending.Interval != 10 || p.polls != 1 {
+			t.Fatal("slow_down ignored", err)
+		}
+		now = now.Add(10 * time.Second)
+		p.result = nil
+		result, err := f.PollDevice(ctx, "synthetic-session", a.State)
+		if err != nil || result.Account == nil || result.Account.Provider != provider {
+			t.Fatal("account not saved", err)
+		}
+		if _, err = f.PollDevice(ctx, "synthetic-session", a.State); !errors.Is(err, ErrState) {
+			t.Fatal("device replay accepted", err)
+		}
 	}
 }
 func TestDeviceCancellationDuringExchangeCannotSaveAccount(t *testing.T) {

@@ -64,7 +64,7 @@ const statisticsSchema = z.object({
   members: z.array(statisticSchema).max(20),
   models: z.array(statisticSchema).max(20),
   groups: z.array(statisticSchema).max(20),
-  keys: z.array(statisticSchema).max(50).optional(),
+  keys: z.array(statisticSchema).max(5000).optional(),
   accounts: z.array(statisticSchema).max(50).optional(),
   activity: activitySchema,
 })
@@ -80,23 +80,50 @@ export const metricLabels = {
   output_tokens: 'usageOutputTokens',
 } as const
 export type UsageScope = 'personal' | 'all'
+export type DateRange = { startDate: string; endDate: string }
+export type StatisticsPeriod = number | DateRange
+
+export function readStatistics(
+  scope: UsageScope,
+  period: StatisticsPeriod,
+  keyID: number | undefined,
+  signal: AbortSignal,
+  includeKeys = false,
+) {
+  const search = new URLSearchParams(
+    typeof period === 'number'
+      ? { days: String(period) }
+      : { start_date: period.startDate, end_date: period.endDate },
+  )
+  if (scope === 'personal' && keyID !== undefined)
+    search.set('key_id', String(keyID))
+  if (includeKeys) search.set('include_keys', '1')
+  return request(
+    `${scope === 'personal' ? '/api/me/usage' : '/api/usage'}?${search}`,
+    statisticsSchema,
+    { signal },
+  )
+}
 export function statisticsOptions(
   client: QueryClient,
   userID: number,
   scope: UsageScope,
-  days: number,
+  period: StatisticsPeriod,
   keyID?: number,
+  includeKeys = false,
 ) {
   const selectedKey = scope === 'personal' ? keyID : undefined
+  const wantKeys = scope === 'personal' && includeKeys
   const timeZone = client.getQueryData<AuthState>(authKey)?.time_zone ?? 'UTC'
   return queryOptions({
     queryKey: [
       'statistics',
       userID,
       scope,
-      days,
+      period,
       selectedKey ?? null,
       timeZone,
+      ...(wantKeys ? ['include_keys'] : []),
     ],
     enabled: () => {
       const user = client.getQueryData<AuthState>(authKey)?.user
@@ -105,11 +132,7 @@ export function statisticsOptions(
       )
     },
     queryFn: ({ signal }) =>
-      request(
-        `${scope === 'personal' ? '/api/me/usage' : '/api/usage'}?days=${days}${selectedKey === undefined ? '' : `&key_id=${selectedKey}`}`,
-        statisticsSchema,
-        { signal },
-      ),
+      readStatistics(scope, period, selectedKey, signal, wantKeys),
   })
 }
 

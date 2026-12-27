@@ -13,13 +13,13 @@ import (
 	sdkauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/auth"
 )
 
-func (c *Client) antigravityTokens(ctx context.Context, code string, old accounts.Credential) (accounts.Credential, error) {
+func (c *Client) antigravityTokens(ctx context.Context, code, verifier string, old accounts.Credential) (accounts.Credential, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	transport := &oauthTransport{parent: ctx, base: c.http.Transport}
 	if code != "" {
 		client := &http.Client{Transport: transport, CheckRedirect: c.http.CheckRedirect}
-		token, err := sdkauth.ExchangeAntigravityCode(ctx, code, RedirectURI("antigravity"), client)
+		token, err := sdkauth.ExchangeAntigravityCodeWithPKCE(ctx, code, RedirectURI("antigravity"), verifier, client)
 		if err != nil {
 			return accounts.Credential{}, transport.failure()
 		}

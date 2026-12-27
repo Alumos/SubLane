@@ -793,7 +793,7 @@
   "callbackURL": "回呼地址",
   "callbackHint": "登入後，localhost 頁面可能無法開啟。請複製瀏覽器網址列中的完整地址，並貼上到這裡。",
   "completeAuthorization": "完成授權",
-  "deviceAuthorizationInstructions": "開啟 Grok 授權頁面並確認設備碼。批准後，此視窗將自動完成帳號存取。",
+  "deviceAuthorizationInstructions": "開啟 {{provider}} 授權頁面並確認設備碼。批准後，此視窗將自動完成帳號存取。",
   "deviceCode": "設備碼",
   "deviceAuthorizationWaiting": "等待在瀏覽器中批准授權…",
   "authorizationInstructions": "開啟服務商授權頁，登入後將完整回呼位址貼回此處。",
@@ -1050,7 +1050,7 @@
   "viewAccounts": "查看帳號",
   "accountsTitle": "訂閱帳號",
   "accountEmptyTitle": "還沒訂閱帳號",
-  "accountEmptyDescription": "透過 OAuth 或憑證 JSON 存取 Codex、Claude、Antigravity 或 Grok。 API 金鑰與位址在「API 渠道」中管理。",
+  "accountEmptyDescription": "透過 OAuth 連接訂閱帳號，部分服務商也支援匯入憑證 JSON。請在 API 渠道管理 API 金鑰與端點。",
   "providerDisabled": "該服務商暫時停用。",
   "backToOverview": "返回概覽",
   "appearance": "外觀",
@@ -1734,5 +1734,10 @@
   "claudeResetCardPaused": "已暫停",
   "claudeResetCardRequiresLimit": "需達限額後可用",
   "claudeResetCardRemaining": "剩餘 {{left}} / {{total}}",
-  "claudeResetCardsReadOnlyHint": "僅透過用量介面唯讀偵測，為避免封號風險不提供自動核銷；請前往官方 Claude 設定 → 用量頁手動點擊重置。"
+  "claudeResetCardsReadOnlyHint": "僅透過用量介面唯讀偵測，為避免封號風險不提供自動核銷；請前往官方 Claude 設定 → 用量頁手動點擊重置。",
+  "usageCustomDates": "自訂日期",
+  "usageStartDate": "開始日期",
+  "usageEndDate": "結束日期",
+  "usageDateZone": "日期以 {{zone}} 時區計算。",
+  "usageExportKeyLimit": "匯出的 API 金鑰過多。請縮短日期範圍或選取單一金鑰。"
 }

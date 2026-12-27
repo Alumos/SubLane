@@ -42,6 +42,7 @@ var (
 )
 
 type Client struct {
+	ultra             UltraOptions
 	engineOnce        sync.Once
 	lifecycleMu       sync.Mutex
 	closed            bool
@@ -59,6 +60,7 @@ type Client struct {
 }
 
 type Options struct {
+	GoogleUltra            UltraOptions
 	Transport              http.RoundTripper
 	Version                func() string
 	GrokVersion            func() string
@@ -126,6 +128,7 @@ func NewWithOptions(opts Options) *Client {
 		egressGuard.SetPreflightLive(true)
 	}
 	return &Client{
+		ultra:          opts.GoogleUltra,
 		http:           httpClient,
 		inference:      &http.Client{Transport: &proxyTransport{base: inferenceTransport}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		tokenURL:       "https://auth.openai.com/oauth/token",
@@ -312,13 +315,13 @@ func (e *UpstreamError) Error() string { return "upstream_rejected_request" }
 
 type Stream struct {
 	*http.Response
-	registry          *translator.Registry
-	format            translator.Format
-	model             string
-	original, request []byte
-	state             any
-	messageUsage      messageUsage
-	geminiUsage       geminiUsage
+	registry     *translator.Registry
+	format       translator.Format
+	model        string
+	translation  []byte
+	state        any
+	messageUsage messageUsage
+	geminiUsage  geminiUsage
 }
 
 func (c *Client) Responses(ctx context.Context, credential accounts.Credential, raw []byte, headers http.Header, compact bool) (*Stream, error) {
@@ -331,8 +334,15 @@ func (c *Client) Chat(ctx context.Context, credential accounts.Credential, raw [
 
 func (c *Client) execute(ctx context.Context, credential accounts.Credential, raw []byte, headers http.Header, format translator.Format, compact bool) (*Stream, error) {
 	ctx = credentialContext(ctx, credential)
+	if int64(len(raw)) > c.MaxRequestBody() {
+		return nil, ErrInput
+	}
+	var images inlineImages
+	if credential.Kind() == "codex" {
+		raw = images.split(raw, format)
+	}
 	var input map[string]json.RawMessage
-	if int64(len(raw)) > c.MaxRequestBody() || json.Unmarshal(raw, &input) != nil || input == nil {
+	if json.Unmarshal(raw, &input) != nil || input == nil {
 		return nil, ErrInput
 	}
 	var model, previous string
@@ -348,14 +358,23 @@ func (c *Client) execute(ctx context.Context, credential accounts.Credential, ra
 			return nil, ErrContinuation
 		}
 	}
+	// Responses uses the explicit model argument. Chat also needs the original
+	// tool names to undo SDK shortening, including names found only in history.
+	var metadata []byte
+	if format == translator.FormatOpenAI {
+		metadata = chatTranslationMetadata(input)
+	}
 	translated := c.registry.TranslateRequest(format, translator.FormatCodex, model, raw, true)
 	var body map[string]json.RawMessage
 	if json.Unmarshal(translated, &body) != nil {
 		return nil, ErrInput
 	}
 	body["model"], _ = json.Marshal(model)
-	if credential.Kind() == "openai" || credential.Kind() == "claude" && adaptiveClaudeModel(model) {
-		// The intermediate Codex translator drops output limits; API and Claude limits must survive that hop.
+	if credential.Kind() == "codex" {
+		// The SDK now maps both Chat and Responses limits to this field. Keep Codex requests uncapped as before.
+		delete(body, "max_output_tokens")
+	} else if credential.Kind() == "openai" || credential.Kind() == "claude" && adaptiveClaudeModel(model) {
+		// Validate the original limit before the translator's numeric conversions can mask invalid input.
 		keys := []string{"max_output_tokens", "max_completion_tokens", "max_tokens"}
 		for _, key := range keys {
 			if value, ok := input[key]; ok && string(value) != "null" {
@@ -382,25 +401,53 @@ func (c *Client) execute(ctx context.Context, credential accounts.Credential, ra
 	}
 	encoded, err := json.Marshal(body)
 	// Translation can expand the body beyond the limit already checked at ingress.
-	if err != nil || int64(len(encoded)) > c.MaxRequestBody() {
+	if err != nil || int64(len(encoded))+images.extra > c.MaxRequestBody() {
 		return nil, ErrInput
 	}
 	opts := exec.Options{Stream: !compact, SourceFormat: translator.FormatOpenAIResponse, ResponseFormat: translator.FormatOpenAIResponse}
 	if compact {
 		opts.Alt = "responses/compact"
 	}
-	response, err := c.runSDK(ctx, credential, encoded, headers, opts)
+	response, err := c.runSDK(ctx, credential, encoded, headers, opts, &images)
 	if err != nil {
 		return nil, err
 	}
-	return &Stream{Response: response, registry: c.registry, format: format, model: model, original: raw, request: encoded}, nil
+	return &Stream{Response: response, registry: c.registry, format: format, model: model, translation: metadata}, nil
+}
+
+func chatTranslationMetadata(input map[string]json.RawMessage) []byte {
+	type namedTool struct {
+		Name string `json:"name"`
+	}
+	type message struct {
+		Role  string `json:"role"`
+		Calls []struct {
+			Function *namedTool `json:"function,omitempty"`
+			Custom   *namedTool `json:"custom,omitempty"`
+		} `json:"tool_calls"`
+	}
+	var messages []message
+	// Skip content, arguments and tool outputs, which can contain entire images.
+	_ = json.Unmarshal(input["messages"], &messages)
+	history := messages[:0]
+	for _, m := range messages {
+		if m.Role == "assistant" && len(m.Calls) > 0 {
+			history = append(history, m)
+		}
+	}
+	metadata, _ := json.Marshal(struct {
+		Tools   json.RawMessage `json:"tools,omitempty"`
+		Choice  json.RawMessage `json:"tool_choice,omitempty"`
+		History []message       `json:"messages,omitempty"`
+	}{input["tools"], input["tool_choice"], history})
+	return metadata
 }
 
 func (s *Stream) Translate(ctx context.Context, event []byte) [][]byte {
 	if s.format == translator.FormatClaude || s.format == translator.FormatGemini {
 		return [][]byte{event}
 	}
-	return s.registry.TranslateStream(ctx, translator.FormatCodex, s.format, s.model, s.original, s.request, append([]byte("data: "), event...), &s.state)
+	return s.registry.TranslateStream(ctx, translator.FormatCodex, s.format, s.model, s.translation, nil, append([]byte("data: "), event...), &s.state)
 }
 
 func (s *Stream) Complete(ctx context.Context, event []byte) []byte {
@@ -416,7 +463,7 @@ func (s *Stream) Complete(ctx context.Context, event []byte) []byte {
 		value["type"] = json.RawMessage(`"response.completed"`)
 		event, _ = json.Marshal(value)
 	}
-	return s.registry.TranslateNonStream(ctx, translator.FormatCodex, s.format, s.model, s.original, s.request, event, &s.state)
+	return s.registry.TranslateNonStream(ctx, translator.FormatCodex, s.format, s.model, s.translation, nil, event, &s.state)
 }
 
 func upstreamHeaders(request *http.Request, credential accounts.Credential, client http.Header, stream bool, version string) {

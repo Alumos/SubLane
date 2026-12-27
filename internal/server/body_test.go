@@ -179,3 +179,48 @@ func TestNativeUploadTimeoutErrors(t *testing.T) {
 		t.Fatal("native Gemini upload timeout was misclassified", got)
 	}
 }
+
+func TestGatewaySharesUploadBudgetUntilStreamCloses(t *testing.T) {
+	started, finish := make(chan struct{}), make(chan struct{})
+	f := newForwardFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"synthetic\"}\n\n")
+		w.(http.Flusher).Flush()
+		close(started)
+		<-finish
+		io.WriteString(w, "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_synthetic\",\"output\":[]}}\n\n")
+	})
+	body := `{"model":"synthetic-model","stream":true,"input":[]}` + strings.Repeat(" ", 128<<10)
+	request := func(raw string, size int64) int {
+		r := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(raw))
+		r.Header.Set("Authorization", "Bearer "+f.secret)
+		r.Header.Set("Content-Type", "application/json")
+		r.ContentLength = size
+		w := httptest.NewRecorder()
+		f.server.Config.Handler.ServeHTTP(w, r)
+		return w.Code
+	}
+	done := make(chan int, 1)
+	go func() { done <- request(body, int64(len(body))) }()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		close(finish)
+		t.Fatal("stream did not start")
+	}
+	// A second upload that declares the entire budget must be rejected before reading it.
+	status := request("{", f.forwarding.MaxRequestBody())
+	close(finish)
+	if got := <-done; got != 200 {
+		t.Fatal(got)
+	}
+	if status != http.StatusTooManyRequests {
+		t.Fatalf("in-flight stream did not reserve bytes: %d", status)
+	}
+	if status := request("{", f.forwarding.MaxRequestBody()+1); status != 413 {
+		t.Fatalf("declared over-limit upload: %d", status)
+	}
+	if status := request("{", f.forwarding.MaxRequestBody()); status != 400 {
+		t.Fatalf("stream did not release bytes: %d", status)
+	}
+}

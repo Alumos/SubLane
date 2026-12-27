@@ -159,7 +159,9 @@ func run() error {
 	codexVersions.Start()
 	grokVersions.Start()
 	claudeVersions.Start()
-	provider := upstream.NewWithOptions(upstream.Options{Version: codexVersions.Current, GrokVersion: grokVersions.Current, ClaudeVersion: claudeVersions.Current, MaxRequestBody: cfg.MaxRequestBody, InferenceHeaderTimeout: &cfg.InferenceHeaderTimeout})
+	provider := upstream.NewWithOptions(upstream.Options{
+		GoogleUltra: upstream.UltraOptions{ClientID: cfg.UltraClientID, ClientSecret: cfg.UltraClientSecret, ClientVersion: cfg.UltraClientVersion},
+		Version:     codexVersions.Current, GrokVersion: grokVersions.Current, ClaudeVersion: claudeVersions.Current, MaxRequestBody: cfg.MaxRequestBody, InferenceHeaderTimeout: &cfg.InferenceHeaderTimeout})
 	defer provider.Close()
 	if err := provider.Start(ctx); err != nil {
 		return err

@@ -793,7 +793,7 @@
   "callbackURL": "URL de devolución de llamada",
   "callbackHint": "Después de iniciar sesión, es posible que la página localhost no se cargue. Copie su dirección completa de la barra de direcciones del navegador y péguela aquí.",
   "completeAuthorization": "Autorización completa",
-  "deviceAuthorizationInstructions": "Abra la página de autorización Grok y apruebe el código del dispositivo. Esta ventana conectará su cuenta automáticamente.",
+  "deviceAuthorizationInstructions": "Abra la página de autorización {{provider}} y apruebe el código del dispositivo. Esta ventana conectará su cuenta automáticamente.",
   "deviceCode": "Código del dispositivo",
   "deviceAuthorizationWaiting": "Esperando aprobación en su navegador...",
   "authorizationInstructions": "Abra la página de autorización del proveedor, inicie sesión y luego regrese aquí con la URL de devolución de llamada completa.",
@@ -1050,7 +1050,7 @@
   "viewAccounts": "Ver cuentas",
   "accountsTitle": "Cuentas de suscripción",
   "accountEmptyTitle": "Sin cuentas de suscripción",
-  "accountEmptyDescription": "Conecte Codex, Claude, Antigravity o Grok con OAuth o credencial JSON. Administre API claves y puntos finales en API canales.",
+  "accountEmptyDescription": "Conecta una suscripción con OAuth. Algunos proveedores también aceptan credenciales JSON. Gestiona las claves y los puntos de conexión en Canales API.",
   "providerDisabled": "Este proveedor está temporalmente deshabilitado.",
   "backToOverview": "Volver a la descripción general",
   "appearance": "Apariencia",
@@ -1739,5 +1739,10 @@
   "claudeResetCardPaused": "En pausa",
   "claudeResetCardRequiresLimit": "Requiere alcanzar límite",
   "claudeResetCardRemaining": "{{left}} / {{total}} restantes",
-  "claudeResetCardsReadOnlyHint": "Detección de solo lectura mediante consultas de uso. Para evitar riesgos de cuenta, canjéalas directamente en Configuración de Claude → Uso."
+  "claudeResetCardsReadOnlyHint": "Detección de solo lectura mediante consultas de uso. Para evitar riesgos de cuenta, canjéalas directamente en Configuración de Claude → Uso.",
+  "usageCustomDates": "Fechas personalizadas",
+  "usageStartDate": "Fecha de inicio",
+  "usageEndDate": "Fecha de fin",
+  "usageDateZone": "Las fechas usan la zona horaria {{zone}}.",
+  "usageExportKeyLimit": "Hay demasiadas claves de API para exportar. Elige un período más corto o selecciona una sola clave."
 }

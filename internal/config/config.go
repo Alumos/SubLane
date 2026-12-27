@@ -18,6 +18,9 @@ import (
 )
 
 type Config struct {
+	UltraClientID          string
+	UltraClientSecret      string
+	UltraClientVersion     string
 	Backup                 backup.Schedule
 	BackupWebhookURL       string
 	Demo                   bool
@@ -42,6 +45,16 @@ type Config struct {
 
 func Load(getenv func(string) string) (Config, error) {
 	c := Config{Addr: "127.0.0.1:8080", DataDir: "./data", LogLevel: slog.LevelInfo, MaxRequestBody: 128 << 20, PricingInterval: 6 * time.Hour, Gateway: gateway.DefaultPolicy(), InferenceHeaderTimeout: 5 * time.Minute}
+	c.UltraClientID = strings.TrimSpace(getenv("SUBLANE_GOOGLE_ULTRA_CLIENT_ID"))
+	c.UltraClientSecret = strings.TrimSpace(getenv("SUBLANE_GOOGLE_ULTRA_CLIENT_SECRET"))
+	c.UltraClientVersion = strings.TrimSpace(getenv("SUBLANE_GOOGLE_ULTRA_CLIENT_VERSION"))
+	if c.UltraClientID != "" || c.UltraClientSecret != "" || c.UltraClientVersion != "" {
+		for _, v := range []string{c.UltraClientID, c.UltraClientSecret, c.UltraClientVersion} {
+			if v == "" || len(v) > 1024 || strings.ContainsAny(v, "\r\n\x00") {
+				return c, fmt.Errorf("Google AI Ultra requires SUBLANE_GOOGLE_ULTRA_CLIENT_ID, SUBLANE_GOOGLE_ULTRA_CLIENT_SECRET and SUBLANE_GOOGLE_ULTRA_CLIENT_VERSION")
+			}
+		}
+	}
 	c.UpdateDir = getenv("SUBLANE_UPDATE_DIR")
 	if c.UpdateDir != "" && !filepath.IsAbs(c.UpdateDir) {
 		return c, fmt.Errorf("SUBLANE_UPDATE_DIR must be an absolute host-worker mailbox path")

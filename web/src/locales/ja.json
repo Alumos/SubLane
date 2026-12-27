@@ -793,7 +793,7 @@
   "callbackURL": "コールバック URL",
   "callbackHint": "サインイン後、localhost ページが読み込まれない場合があります。ブラウザのアドレス バーから完全なアドレスをコピーし、ここに貼り付けます。",
   "completeAuthorization": "完全な承認",
-  "deviceAuthorizationInstructions": "Grok 認証ページを開き、デバイス コードを承認します。このウィンドウにより、アカウントが自動的に接続されます。",
+  "deviceAuthorizationInstructions": "{{provider}} 認証ページを開き、デバイス コードを承認します。このウィンドウにより、アカウントが自動的に接続されます。",
   "deviceCode": "デバイスコード",
   "deviceAuthorizationWaiting": "ブラウザでの承認を待っています…",
   "authorizationInstructions": "プロバイダー認証ページを開いてサインインし、完全なコールバック URL を指定してここに戻ります。",
@@ -1050,7 +1050,7 @@
   "viewAccounts": "アカウントを表示する",
   "accountsTitle": "サブスクリプションアカウント",
   "accountEmptyTitle": "サブスクリプションアカウントがありません",
-  "accountEmptyDescription": "Codex、Claude、Antigravity、または Grok を OAuth または資格情報 JSON に接続します。 API チャネルで API キーとエンドポイントを管理します。",
+  "accountEmptyDescription": "OAuth でサブスクリプションを接続します。一部のプロバイダーでは認証情報の JSON も使用できます。API キーとエンドポイントは API チャネルで管理します。",
   "providerDisabled": "このプロバイダーは一時的に無効になっています。",
   "backToOverview": "概要に戻る",
   "appearance": "外観",
@@ -1734,5 +1734,10 @@
   "claudeResetCardPaused": "一時停止中",
   "claudeResetCardRequiresLimit": "上限到達後に利用可能",
   "claudeResetCardRemaining": "残り {{left}} / {{total}}",
-  "claudeResetCardsReadOnlyHint": "使用量取得による読み取り専用検出です。アカウント制限を避けるため、公式の Claude 設定 → 使用量ページから手動で適用してください。"
+  "claudeResetCardsReadOnlyHint": "使用量取得による読み取り専用検出です。アカウント制限を避けるため、公式の Claude 設定 → 使用量ページから手動で適用してください。",
+  "usageCustomDates": "期間を指定",
+  "usageStartDate": "開始日",
+  "usageEndDate": "終了日",
+  "usageDateZone": "日付はタイムゾーン {{zone}} に基づきます。",
+  "usageExportKeyLimit": "エクスポート対象の API キーが多すぎます。期間を短くするか、キーを 1 つ選択してください。"
 }
