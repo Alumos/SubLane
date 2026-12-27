@@ -56,7 +56,7 @@ type Statistics struct {
 	Members       []Statistic `json:"members"`
 	Models        []Statistic `json:"models"`
 	Groups        []Statistic `json:"groups"`
-	Keys          []Statistic `json:"keys"`
+	Keys          []Statistic `json:"keys,omitempty"`
 	Accounts      []Statistic `json:"accounts"`
 	Activity      Activity    `json:"activity"`
 }
@@ -91,7 +91,7 @@ func (s *Service) statistics(ctx context.Context, userID, keyID int64, period St
 	for _, window := range windows {
 		legacy = legacy && window[0]%86400 == 0 && window[1]-window[0] == 86400
 	}
-	page := Statistics{TimeZone: location.String(), FromDay: windows[0][0], ToDay: windows[len(windows)-1][1], Days: []Statistic{}, Members: []Statistic{}, Models: []Statistic{}, Groups: []Statistic{}, Keys: []Statistic{}, Accounts: []Statistic{}}
+	page := Statistics{TimeZone: location.String(), FromDay: windows[0][0], ToDay: windows[len(windows)-1][1], Days: []Statistic{}, Members: []Statistic{}, Models: []Statistic{}, Groups: []Statistic{}, Accounts: []Statistic{}}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return page, err
@@ -267,17 +267,14 @@ func (s *Service) statistics(ctx context.Context, userID, keyID int64, period St
 			return page, err
 		}
 	}
-	if err := s.enrichStatistics(ctx, tx, &page, legacy, from, windows, userID, keyID); err != nil {
+	keyCost, err := s.enrichStatistics(ctx, tx, &page, legacy, from, windows, userID, keyID)
+	if err != nil {
 		return page, err
 	}
 	if includeKeys {
 		if keyID != 0 {
 			page.Keys = []Statistic{{ID: strconv.FormatInt(key.ID, 10), Name: key.Name, Metrics: page.Totals}}
 		} else {
-			costByKey := make(map[string]int64, len(page.Keys))
-			for _, k := range page.Keys {
-				costByKey[k.ID] = k.EstimatedCostMicroUSD
-			}
 			exportKeys, err := list("key", usageExportKeyLimit+1)
 			if err != nil {
 				return page, err
@@ -287,7 +284,7 @@ func (s *Service) statistics(ctx context.Context, userID, keyID int64, period St
 				return page, ErrUsageExportLimit
 			}
 			for i := range exportKeys {
-				exportKeys[i].EstimatedCostMicroUSD = costByKey[exportKeys[i].ID]
+				exportKeys[i].EstimatedCostMicroUSD = keyCost[exportKeys[i].ID]
 			}
 			page.Keys = exportKeys
 		}

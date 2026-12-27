@@ -110,8 +110,10 @@ export function statisticsOptions(
   scope: UsageScope,
   period: StatisticsPeriod,
   keyID?: number,
+  includeKeys = false,
 ) {
   const selectedKey = scope === 'personal' ? keyID : undefined
+  const wantKeys = scope === 'personal' && includeKeys
   const timeZone = client.getQueryData<AuthState>(authKey)?.time_zone ?? 'UTC'
   return queryOptions({
     queryKey: [
@@ -121,6 +123,7 @@ export function statisticsOptions(
       period,
       selectedKey ?? null,
       timeZone,
+      ...(wantKeys ? ['include_keys'] : []),
     ],
     enabled: () => {
       const user = client.getQueryData<AuthState>(authKey)?.user
@@ -128,7 +131,8 @@ export function statisticsOptions(
         user?.id === userID && (scope === 'personal' || user.role === 'admin')
       )
     },
-    queryFn: ({ signal }) => readStatistics(scope, period, selectedKey, signal),
+    queryFn: ({ signal }) =>
+      readStatistics(scope, period, selectedKey, signal, wantKeys),
   })
 }
 

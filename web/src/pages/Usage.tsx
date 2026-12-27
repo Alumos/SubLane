@@ -68,7 +68,14 @@ function UsageReport({ scope, userID }: { scope: UsageScope; userID: number }) {
     'days' | 'models' | 'groups' | 'keys' | 'accounts' | 'members'
   >('days')
   const query = useQuery(
-    statisticsOptions(client, userID, scope, period, selectedKey?.id),
+    statisticsOptions(
+      client,
+      userID,
+      scope,
+      period,
+      selectedKey?.id,
+      scope === 'personal' && view === 'keys',
+    ),
   )
   const timeZone = query.data?.time_zone ?? configuredTimeZone
   const limits = useQuery(ownLimitOptions(client, userID, scope))
@@ -108,7 +115,7 @@ function UsageReport({ scope, userID }: { scope: UsageScope; userID: number }) {
       ? date.format(Number(row.id) * 1000)
       : row.name === '[other models]'
         ? t('usageOtherModels')
-        : row.name === '[unattributed]'
+        : row.name === '[unattributed]' || (view === 'keys' && row.id === '0')
           ? t('usageUnattributedKey')
           : row.name || t('statisticsUnknown')
   const tokens = (count: number, reported: number) =>

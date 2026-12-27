@@ -213,7 +213,9 @@ func windowStartForStamp(stamp int64, windows [][2]int64) (int64, bool) {
 }
 
 // enrichStatistics computes live-priced equivalent USD costs for Totals and every breakdown view,
-// and populates the per-Key and per-Account breakdowns inside the same snapshot transaction.
+// populates the per-Account breakdown, and returns per-Key equivalent USD costs inside the same
+// snapshot transaction. Team reports (userID == 0) also receive a top-50 per-Key breakdown; personal
+// reports populate page.Keys only when include_keys=1 is explicitly requested.
 func (s *Service) enrichStatistics(
 	ctx context.Context,
 	tx *sql.Tx,
@@ -222,26 +224,34 @@ func (s *Service) enrichStatistics(
 	from int64,
 	windows [][2]int64,
 	userID, keyID int64,
-) error {
-	page.Keys = []Statistic{}
+) (map[string]int64, error) {
 	page.Accounts = []Statistic{}
 
 	// Load key display names (plus owner username for team usage) in this workspace.
 	keyLabels := map[int64]string{}
-	keyRows, err := tx.QueryContext(ctx, `SELECT k.id, k.name, COALESCE(u.username, '')
-		FROM api_keys k
-		JOIN account_groups g ON g.id = k.group_id
-		LEFT JOIN users u ON u.id = k.user_id
-		WHERE g.tenant_id = ?`, s.tenantID)
+	var keyRows *sql.Rows
+	var err error
+	if userID == 0 {
+		keyRows, err = tx.QueryContext(ctx, `SELECT k.id, k.name, COALESCE(u.username, '')
+			FROM api_keys k
+			JOIN account_groups g ON g.id = k.group_id
+			LEFT JOIN users u ON u.id = k.user_id
+			WHERE g.tenant_id = ?`, s.tenantID)
+	} else {
+		keyRows, err = tx.QueryContext(ctx, `SELECT k.id, k.name, ''
+			FROM api_keys k
+			JOIN account_groups g ON g.id = k.group_id
+			WHERE g.tenant_id = ? AND k.user_id = ?`, s.tenantID, userID)
+	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for keyRows.Next() {
 		var id int64
 		var name, username string
 		if err := keyRows.Scan(&id, &name, &username); err != nil {
 			keyRows.Close()
-			return err
+			return nil, err
 		}
 		if userID == 0 && username != "" {
 			keyLabels[id] = name + " (" + username + ")"
@@ -250,16 +260,17 @@ func (s *Service) enrichStatistics(
 		}
 	}
 	if err := keyRows.Close(); err != nil {
-		return err
+		return nil, err
 	}
 	if err := keyRows.Err(); err != nil {
-		return err
+		return nil, err
 	}
 
 	dayCost := make(map[string]int64, len(page.Days))
 	modelCost := make(map[string]int64, len(page.Models))
 	groupCost := make(map[string]int64, len(page.Groups))
 	memberCost := make(map[string]int64, len(page.Members))
+	keyCost := map[string]int64{}
 	keyAgg := map[int64]*Statistic{}
 	var totalCost int64
 
@@ -283,7 +294,7 @@ func (s *Service) enrichStatistics(
 				FROM usage_daily s JOIN account_groups g ON g.id = s.group_id
 				WHERE g.tenant_id = ? AND s.day >= ? AND s.day < ?
 				GROUP BY s.day, s.user_id, s.group_id, s.key_id, s.model`,
-				s.tenantID, page.FromDay, page.ToDay)
+				s.tenantID, from, page.ToDay)
 		} else {
 			rows, err = tx.QueryContext(ctx, `SELECT s.day, s.user_id, s.group_id, s.key_id, s.model,
 				CAST(COALESCE(SUM(s.requests),0) AS INTEGER),
@@ -302,7 +313,7 @@ func (s *Service) enrichStatistics(
 				FROM usage_daily s JOIN account_groups g ON g.id = s.group_id
 				WHERE g.tenant_id = ? AND s.day >= ? AND s.day < ? AND s.user_id = ? AND (s.key_id = ? OR ? = 0)
 				GROUP BY s.day, s.user_id, s.group_id, s.key_id, s.model`,
-				s.tenantID, page.FromDay, page.ToDay, userID, keyID, keyID)
+				s.tenantID, from, page.ToDay, userID, keyID, keyID)
 		}
 	} else {
 		if userID == 0 {
@@ -322,7 +333,7 @@ func (s *Service) enrichStatistics(
 		}
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for rows.Next() {
 		var stamp, uid, gid, kid int64
@@ -334,7 +345,7 @@ func (s *Service) enrichStatistics(
 			&m.InputTokens, &m.OutputTokens, &m.CachedTokens, &m.InputReported, &m.OutputReported, &m.CachedReported,
 		); err != nil {
 			rows.Close()
-			return err
+			return nil, err
 		}
 		var cost int64
 		if s.pricing != nil && (m.InputTokens > 0 || m.OutputTokens > 0 || m.CachedTokens > 0) {
@@ -350,26 +361,32 @@ func (s *Service) enrichStatistics(
 		groupCost[strconv.FormatInt(gid, 10)] += cost
 		memberCost[strconv.FormatInt(uid, 10)] += cost
 
-		entry, ok := keyAgg[kid]
-		if !ok {
-			name := keyLabels[kid]
-			if name == "" {
-				if kid == 0 {
-					name = "[unattributed]"
-				} else {
+		keyBucket := "0"
+		if kid != 0 {
+			if _, ok := keyLabels[kid]; ok {
+				keyBucket = strconv.FormatInt(kid, 10)
+			}
+		}
+		keyCost[keyBucket] += cost
+
+		if userID == 0 {
+			entry, ok := keyAgg[kid]
+			if !ok {
+				name := keyLabels[kid]
+				if name == "" && kid != 0 {
 					name = fmt.Sprintf("#%d", kid)
 				}
+				entry = &Statistic{ID: strconv.FormatInt(kid, 10), Name: name}
+				keyAgg[kid] = entry
 			}
-			entry = &Statistic{ID: strconv.FormatInt(kid, 10), Name: name}
-			keyAgg[kid] = entry
+			addMetrics(&entry.Metrics, m, cost)
 		}
-		addMetrics(&entry.Metrics, m, cost)
 	}
 	if err := rows.Close(); err != nil {
-		return err
+		return nil, err
 	}
 	if err := rows.Err(); err != nil {
-		return err
+		return nil, err
 	}
 
 	page.Totals.EstimatedCostMicroUSD = totalCost
@@ -386,20 +403,22 @@ func (s *Service) enrichStatistics(
 		page.Members[i].EstimatedCostMicroUSD = memberCost[page.Members[i].ID]
 	}
 
-	keys := make([]Statistic, 0, len(keyAgg))
-	for _, entry := range keyAgg {
-		keys = append(keys, *entry)
-	}
-	sort.Slice(keys, func(i, j int) bool {
-		if keys[i].Requests != keys[j].Requests {
-			return keys[i].Requests > keys[j].Requests
+	if userID == 0 {
+		keys := make([]Statistic, 0, len(keyAgg))
+		for _, entry := range keyAgg {
+			keys = append(keys, *entry)
 		}
-		return keys[i].ID < keys[j].ID
-	})
-	if len(keys) > 50 {
-		keys = keys[:50]
+		sort.Slice(keys, func(i, j int) bool {
+			if keys[i].Requests != keys[j].Requests {
+				return keys[i].Requests > keys[j].Requests
+			}
+			return keys[i].ID < keys[j].ID
+		})
+		if len(keys) > 50 {
+			keys = keys[:50]
+		}
+		page.Keys = keys
 	}
-	page.Keys = keys
 
 	// Populate per-account breakdown from usage_account_hourly.
 	fromHour := from - (from % 3600)
@@ -446,7 +465,7 @@ func (s *Service) enrichStatistics(
 			s.tenantID, fromHour, page.ToDay, userID, keyID, keyID)
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	accAgg := map[string]*Statistic{}
 	for accRows.Next() {
@@ -458,7 +477,7 @@ func (s *Service) enrichStatistics(
 			&m.InputTokens, &m.OutputTokens, &m.CachedTokens, &m.InputReported, &m.OutputReported, &m.CachedReported,
 		); err != nil {
 			accRows.Close()
-			return err
+			return nil, err
 		}
 		var cost int64
 		if s.pricing != nil && (m.InputTokens > 0 || m.OutputTokens > 0 || m.CachedTokens > 0) {
@@ -478,10 +497,10 @@ func (s *Service) enrichStatistics(
 		addMetrics(&entry.Metrics, m, cost)
 	}
 	if err := accRows.Close(); err != nil {
-		return err
+		return nil, err
 	}
 	if err := accRows.Err(); err != nil {
-		return err
+		return nil, err
 	}
 
 	accounts := make([]Statistic, 0, len(accAgg))
@@ -498,7 +517,7 @@ func (s *Service) enrichStatistics(
 		accounts = accounts[:50]
 	}
 	page.Accounts = accounts
-	return nil
+	return keyCost, nil
 }
 
 func addMetrics(dst *Metrics, src Metrics, cost int64) {
