@@ -39,10 +39,10 @@ The Radix dropdown menu is pinned to 2.1.16 alongside Dialog 1.1.15 so they shar
 ## CLIProxyAPI
 
 - Project: https://github.com/router-for-me/CLIProxyAPI
-- Version: `v8.0.35` (pinned in `go.mod` and `go.sum`).
+- Version: `v8.1.32` (pinned in `go.mod` and `go.sum`).
 - License: MIT; full text in `licenses/cliproxyapi.txt`.
 - Integration: public `sdk/cliproxy`, auth/executor interfaces, `sdk/auth` Antigravity helpers, `sdk/api`, `sdk/config`, and translator packages. SubLane retains OAuth state, encrypted persistence, refresh orchestration, routing, and transport ownership. Codex/Claude OAuth parameters and provider metadata handling are adapted from this version’s MIT-licensed sources. Antigravity authorization and refresh reuse public SDK interfaces; Google installed-app client credentials are not duplicated in SubLane source.
-- The SDK starts an internal loopback HTTP listener with all routes blocked, an empty credential registry, a no-op watcher, and automatic refresh disabled. Its CLI, management panel, Home mode, and Redis service are not enabled.
+- The SDK starts an internal loopback HTTP listener with all routes blocked, an empty credential registry, a no-op watcher, an in-memory cache, and automatic refresh disabled. Its CLI, management panel, Home mode, and Redis service are not enabled.
 
 ## uTLS
 
@@ -70,6 +70,7 @@ The Radix dropdown menu is pinned to 2.1.16 alongside Dialog 1.1.15 so they shar
 
 - WebAuthn: https://github.com/go-webauthn/webauthn, version `v0.18.2`, BSD-3-Clause; full text in `licenses/webauthn.txt`. Validates passkey registration and assertions, including origin, challenge, user verification, and authenticator state.
 - OTP: https://github.com/pquerna/otp, version `v1.5.0`, Apache-2.0; full text in `licenses/otp.txt`, with its notice in `licenses/otp-NOTICE.txt`. Generates TOTP setup keys, QR codes and time-based verification codes. SubLane owns encryption, replay prevention, recovery-code consumption, sessions and policy.
+- golang-jwt: https://github.com/golang-jwt/jwt, version `v5.3.1`, MIT. See `licenses/golang-jwt.txt`. Signs Google AI Ultra DPoP proofs during refresh.
 
 ## Encrypted backups
 

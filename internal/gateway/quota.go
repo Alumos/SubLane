@@ -180,5 +180,5 @@ func (s *Service) warmUsage(ctx context.Context, userID, groupID int64, provider
 }
 
 func quotaRoutingSupported(provider string) bool {
-	return provider == "codex" || provider == "claude" || provider == "antigravity"
+	return provider == "codex" || provider == "claude" || provider == "antigravity" || provider == "google-ultra"
 }

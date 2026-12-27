@@ -81,7 +81,7 @@ func (h *accountHTTP) list(w http.ResponseWriter, r *http.Request) {
 			subscriptions = append(subscriptions, row)
 		}
 	}
-	writeJSON(w, 200, map[string]any{"accounts": subscriptions})
+	writeJSON(w, 200, map[string]any{"accounts": subscriptions, "google_ultra_enabled": h.service.ProviderEnabled("google-ultra")})
 }
 
 func (h *accountHTTP) importRefresher(proxyID, replaceID string) func(context.Context, accounts.Credential) (accounts.Credential, error) {

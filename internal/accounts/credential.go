@@ -42,7 +42,7 @@ func ValidProvider(provider string) bool {
 }
 
 func SubscriptionProvider(provider string) bool {
-	return provider == "codex" || provider == "claude" || provider == "antigravity" || provider == "xai"
+	return provider == "codex" || provider == "claude" || provider == "antigravity" || provider == "xai" || provider == "copilot" || provider == "google-ultra"
 }
 
 func ParseCredential(raw []byte) (Credential, error) { return ParseFor("codex", raw) }
@@ -51,7 +51,8 @@ func ParseFor(provider string, raw []byte) (Credential, error) {
 	if provider == "" {
 		provider = "codex"
 	}
-	if !ValidProvider(provider) {
+	// These providers require a verified login to establish the account identity and private grant.
+	if !ValidProvider(provider) || provider == "copilot" || provider == "google-ultra" {
 		return Credential{}, ErrInput
 	}
 	if provider == "openai" {

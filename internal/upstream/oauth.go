@@ -20,6 +20,8 @@ const claudeClientID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
 
 func RedirectURI(provider string) string {
 	switch provider {
+	case "google-ultra":
+		return "http://127.0.0.1:8787/oauth2callback"
 	case "claude":
 		return "http://localhost:54545/callback"
 	case "antigravity":
@@ -32,7 +34,7 @@ func (c *Client) AuthorizationURLFor(provider, state, challenge string) (string,
 	if provider == "codex" {
 		return c.AuthorizationURL(state, challenge), nil
 	}
-	if !accounts.ValidProvider(provider) || provider == "xai" {
+	if provider != "claude" && provider != "antigravity" {
 		return "", ErrInput
 	}
 	values := url.Values{"state": {state}, "redirect_uri": {RedirectURI(provider)}, "response_type": {"code"}}
@@ -44,7 +46,7 @@ func (c *Client) AuthorizationURLFor(provider, state, challenge string) (string,
 		values.Set("code_challenge", challenge)
 		values.Set("code_challenge_method", "S256")
 	} else {
-		return sdkauth.BuildAntigravityAuthURL(state, RedirectURI(provider)), nil
+		return sdkauth.BuildAntigravityAuthURLWithPKCE(state, RedirectURI(provider), challenge), nil
 	}
 	return endpoint + "?" + values.Encode(), nil
 }
@@ -55,6 +57,15 @@ func (c *Client) ExchangeFor(ctx context.Context, provider, code, state, verifie
 	return c.providerTokens(ctx, provider, code, state, verifier, accounts.Credential{Provider: provider})
 }
 func (c *Client) providerTokens(ctx context.Context, provider, code, state, verifier string, old accounts.Credential) (accounts.Credential, error) {
+	if provider == "google-ultra" && code == "" {
+		return c.refreshUltra(ctx, old)
+	}
+	if provider == "copilot" {
+		if code != "" || old.RefreshToken == "" {
+			return accounts.Credential{}, ErrInput
+		}
+		return c.copilotToken(ctx, old)
+	}
 	if provider == "xai" {
 		if code != "" {
 			return accounts.Credential{}, ErrInput
@@ -62,7 +73,7 @@ func (c *Client) providerTokens(ctx context.Context, provider, code, state, veri
 		return c.grokTokens(ctx, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {old.RefreshToken}}, old)
 	}
 	if provider == "antigravity" {
-		return c.antigravityTokens(ctx, code, old)
+		return c.antigravityTokens(ctx, code, verifier, old)
 	}
 	ctx, cancel := context.WithTimeout(WithProxyURL(ctx, old.ProxyURL), 30*time.Second)
 	defer cancel()

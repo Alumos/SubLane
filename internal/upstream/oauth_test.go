@@ -19,6 +19,9 @@ func TestProviderOAuthUsesBoundedPinnedEndpoints(t *testing.T) {
 				var body string
 				switch r.URL.Host {
 				case "platform.claude.com", "oauth2.googleapis.com":
+					if provider == "antigravity" && r.PostFormValue("code_verifier") != "synthetic-verifier" {
+						t.Error("Antigravity token exchange lost the session's PKCE verifier")
+					}
 					body = `{"access_token":"synthetic-access","refresh_token":"synthetic-refresh","expires_in":3600,"account":{"uuid":"synthetic-account","email_address":"member@example.test"},"organization":{"uuid":"synthetic-organization"}}`
 				case "www.googleapis.com":
 					body = `{"email":"member@example.test"}`
@@ -35,6 +38,9 @@ func TestProviderOAuthUsesBoundedPinnedEndpoints(t *testing.T) {
 			u, _ := url.Parse(raw)
 			if u.Query().Get("state") != "synthetic-state" || u.Query().Get("redirect_uri") == "" {
 				t.Fatal("OAuth state or redirect missing")
+			}
+			if u.Query().Get("code_challenge") != "synthetic-challenge" || u.Query().Get("code_challenge_method") != "S256" {
+				t.Error("OAuth PKCE challenge missing")
 			}
 			credential, err := client.ExchangeFor(context.Background(), provider, "synthetic-code", "synthetic-state", "synthetic-verifier")
 			if err != nil || credential.Kind() != provider || credential.Email != "member@example.test" {

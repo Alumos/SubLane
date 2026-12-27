@@ -793,7 +793,7 @@
   "callbackURL": "Callback URL",
   "callbackHint": "Nach der Anmeldung wird die localhost-Seite möglicherweise nicht geladen. Kopieren Sie die vollständige Adresse aus der Browser-Adressleiste und fügen Sie sie hier ein.",
   "completeAuthorization": "Vollständige Genehmigung",
-  "deviceAuthorizationInstructions": "Offene Grok Autorisierungsseite und Genehmigung des Gerätecodes. Dieses Fenster verbindet Ihr Konto automatisch.",
+  "deviceAuthorizationInstructions": "Offene {{provider}} Autorisierungsseite und Genehmigung des Gerätecodes. Dieses Fenster verbindet Ihr Konto automatisch.",
   "deviceCode": "Gerätecode",
   "deviceAuthorizationWaiting": "Warten auf die Genehmigung in Ihrem Browser...",
   "authorizationInstructions": "Öffnen Sie die Anbieterautorisierungsseite, melden Sie sich an und kehren Sie dann mit der vollständigen Callback-URL hierher zurück.",
@@ -1050,7 +1050,7 @@
   "viewAccounts": "Konten ansehen",
   "accountsTitle": "Abonnementkonten",
   "accountEmptyTitle": "Keine Abonnementkonten",
-  "accountEmptyDescription": "Anschluss Codex, Claude, Antigravity oder Grok mit OAuth oder Credential JSON. Verwalten API Schlüssel und Endpunkte unter API Kanäle.",
+  "accountEmptyDescription": "Abonnement über OAuth verbinden. Einige Anbieter akzeptieren auch JSON-Anmeldedaten. API-Schlüssel und Endpunkte unter API-Kanäle verwalten.",
   "providerDisabled": "Dieser Anbieter ist vorübergehend deaktiviert.",
   "backToOverview": "Zurück zur Übersicht",
   "appearance": "Darstellung",
@@ -1734,5 +1734,10 @@
   "claudeResetCardPaused": "Pausiert",
   "claudeResetCardRequiresLimit": "Erst bei Limit nutzbar",
   "claudeResetCardRemaining": "{{left}} / {{total}} übrig",
-  "claudeResetCardsReadOnlyHint": "Schreibgeschützte Erkennung über Nutzungsabfragen. Um Kontorisiken zu vermeiden, lösen Sie Resets direkt unter Claude Einstellungen → Nutzung ein."
+  "claudeResetCardsReadOnlyHint": "Schreibgeschützte Erkennung über Nutzungsabfragen. Um Kontorisiken zu vermeiden, lösen Sie Resets direkt unter Claude Einstellungen → Nutzung ein.",
+  "usageCustomDates": "Benutzerdefinierte Daten",
+  "usageStartDate": "Startdatum",
+  "usageEndDate": "Enddatum",
+  "usageDateZone": "Die Datumsangaben beziehen sich auf {{zone}}.",
+  "usageExportKeyLimit": "Zu viele API-Schlüssel für den Export. Wähle einen kürzeren Zeitraum oder einen einzelnen Schlüssel."
 }

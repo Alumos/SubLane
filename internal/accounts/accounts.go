@@ -57,6 +57,7 @@ type Service struct {
 	tenantID      int64
 	now           func() time.Time
 	codexOnly     bool
+	ultraEnabled  bool
 	refreshes     map[string]refreshState
 	proxyResolver func(ctx context.Context, proxyID, rawAddress string) (string, error)
 	proxyRemover  func(ctx context.Context, proxyID string)
@@ -110,7 +111,13 @@ func (s *Service) SetProxyRuntime(
 // RestrictToCodex is set during runtime construction, before the service handles requests.
 func (s *Service) RestrictToCodex() { s.codexOnly = true }
 
+// EnableUltra is set at startup only when the complete OAuth client is available.
+func (s *Service) EnableUltra() { s.ultraEnabled = true }
+
 func (s *Service) ProviderEnabled(provider string) bool {
+	if provider == "google-ultra" && !s.ultraEnabled {
+		return false
+	}
 	return !s.codexOnly || provider == "codex"
 }
 

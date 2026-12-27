@@ -335,6 +335,12 @@ it('searches network proxies when connecting an account and submits the selected
 })
 
 it.each([
+  [
+    'google-ultra',
+    'Google AI Ultra',
+    'accounts.google.com',
+    'http://127.0.0.1:8787/oauth2callback',
+  ],
   ['codex', 'Codex', 'auth.openai.com', 'http://localhost:1455/auth/callback'],
   ['claude', 'Claude', 'claude.ai', 'http://localhost:54545/callback'],
   [
@@ -365,7 +371,12 @@ it.each([
             ),
           )
         }
-        return Promise.resolve(response({ accounts: [] }))
+        return Promise.resolve(
+          response({
+            accounts: [],
+            google_ultra_enabled: provider === 'google-ultra',
+          }),
+        )
       })
     vi.stubGlobal('fetch', fetch)
     open()
@@ -373,7 +384,9 @@ it.each([
     const user = userEvent.setup()
     await user.click(screen.getByRole('button', { name: 'Add account' }))
     const choices = screen.getByRole('group', { name: 'Service provider' })
-    expect(within(choices).getAllByRole('button')).toHaveLength(4)
+    expect(within(choices).getAllByRole('button')).toHaveLength(
+      provider === 'google-ultra' ? 6 : 5,
+    )
     for (const button of within(choices).getAllByRole('button')) {
       expect((button as HTMLButtonElement).disabled).toBe(false)
     }
@@ -751,58 +764,66 @@ it('identifies an unassigned account and offers pool setup', async () => {
   ).toBe('/groups')
 })
 
-it('connects Grok using a device code without asking for a callback URL', async () => {
-  let connected = false
-  const grok = { ...account, provider: 'xai', name: 'Synthetic Grok' }
-  vi.stubGlobal(
-    'fetch',
-    vi.fn().mockImplementation((url: string, init?: RequestInit) => {
-      if (url === '/api/auth/state')
-        return Promise.resolve(response(authenticated))
-      if (url === '/api/proxies')
-        return Promise.resolve(response({ proxies: [] }))
-      if (url === '/api/accounts/oauth') {
-        expect(JSON.parse(String(init?.body)).provider).toBe('xai')
+it.each([
+  ['xai', 'Grok', 'https://accounts.x.ai/oauth2/device?user_code=MOCK-CODE'],
+  ['copilot', 'GitHub Copilot', 'https://github.com/login/device'],
+])(
+  'connects %s using a device code without asking for a callback URL',
+  async (provider, label, verificationURL) => {
+    let connected = false
+    const device = { ...account, provider, name: 'Synthetic device' }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        if (url === '/api/auth/state')
+          return Promise.resolve(response(authenticated))
+        if (url === '/api/proxies')
+          return Promise.resolve(response({ proxies: [] }))
+        if (url === '/api/accounts/oauth') {
+          expect(JSON.parse(String(init?.body)).provider).toBe(provider)
+          return Promise.resolve(
+            response(
+              {
+                url: verificationURL,
+                state: 'synthetic-device-state',
+                user_code: 'MOCK-CODE',
+                interval: 5,
+                expires_at: 9999999999,
+              },
+              201,
+            ),
+          )
+        }
+        if (url === '/api/accounts/oauth/poll') {
+          expect(JSON.parse(String(init?.body))).toEqual({
+            state: 'synthetic-device-state',
+          })
+          connected = true
+          return Promise.resolve(response({ account: device, interval: 0 }))
+        }
         return Promise.resolve(
-          response(
-            {
-              url: 'https://accounts.x.ai/oauth2/device?user_code=MOCK-CODE',
-              state: 'synthetic-device-state',
-              user_code: 'MOCK-CODE',
-              interval: 5,
-              expires_at: 9999999999,
-            },
-            201,
-          ),
+          response({ accounts: connected ? [device] : [] }),
         )
-      }
-      if (url === '/api/accounts/oauth/poll') {
-        expect(JSON.parse(String(init?.body))).toEqual({
-          state: 'synthetic-device-state',
-        })
-        connected = true
-        return Promise.resolve(response({ account: grok, interval: 0 }))
-      }
-      return Promise.resolve(response({ accounts: connected ? [grok] : [] }))
-    }),
-  )
-  const user = userEvent.setup()
-  open()
-  await screen.findByText('No subscription accounts')
-  await user.click(screen.getByRole('button', { name: 'Add account' }))
-  const dialog = await screen.findByRole('dialog')
-  await user.click(within(dialog).getByRole('button', { name: 'Grok' }))
-  await user.type(
-    within(dialog).getByLabelText('Account name'),
-    'Synthetic Grok',
-  )
-  await user.click(
-    within(dialog).getByRole('button', { name: 'Start authorization' }),
-  )
-  await screen.findByText('Synthetic Grok')
-  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-  expect(screen.queryByLabelText('Callback URL')).toBeNull()
-})
+      }),
+    )
+    const user = userEvent.setup()
+    open()
+    await screen.findByText('No subscription accounts')
+    await user.click(screen.getByRole('button', { name: 'Add account' }))
+    const dialog = await screen.findByRole('dialog')
+    await user.click(within(dialog).getByRole('button', { name: label }))
+    await user.type(
+      within(dialog).getByLabelText('Account name'),
+      'Synthetic device',
+    )
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Start authorization' }),
+    )
+    await screen.findByText('Synthetic device')
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(screen.queryByLabelText('Callback URL')).toBeNull()
+  },
+)
 
 it('shows the Grok device code while waiting and cancels the attempt on close', async () => {
   const fetcher = vi.fn().mockImplementation((url: string) => {
@@ -992,4 +1013,31 @@ it('imports a Sub2API batch export with preview filtering and reports per-item r
   await within(dialog).findByText('Imported 1, skipped 1, failed 0.')
   expect(within(dialog).getByText('Token completed')).toBeTruthy()
   expect((batchBody as { items: unknown[] }).items).toHaveLength(2)
+})
+
+it('keeps existing Ultra subscriptions visible when authorization is disabled', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn().mockImplementation((url: string) => {
+      if (url === '/api/auth/state')
+        return Promise.resolve(response(authenticated))
+      return Promise.resolve(
+        response({
+          accounts: [{ ...account, provider: 'google-ultra', status: 'ready' }],
+        }),
+      )
+    }),
+  )
+  open()
+  const user = userEvent.setup()
+  await user.click(
+    await screen.findByRole('button', {
+      name: 'Actions for Test subscription',
+    }),
+  )
+  expect(
+    screen
+      .getByRole('menuitem', { name: 'Reauthorize' })
+      .getAttribute('aria-disabled'),
+  ).toBe('true')
 })

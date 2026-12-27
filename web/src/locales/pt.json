@@ -793,7 +793,7 @@
   "callbackURL": "URL de retorno de chamadas",
   "callbackHint": "Depois de iniciar sessão, a página localhost pode não carregar. Copie o seu endereço completo da barra de endereços do navegador e cole- o aqui.",
   "completeAuthorization": "Autorização completa",
-  "deviceAuthorizationInstructions": "Abrir o Grok página de autorização e aprovar o código do dispositivo. Esta janela irá ligar a sua conta automaticamente.",
+  "deviceAuthorizationInstructions": "Abrir o {{provider}} página de autorização e aprovar o código do dispositivo. Esta janela irá ligar a sua conta automaticamente.",
   "deviceCode": "Código do dispositivo",
   "deviceAuthorizationWaiting": "À espera de aprovação no seu navegador...",
   "authorizationInstructions": "Abra a página de autorização do provedor, entre e retorne aqui com o URL completo de retorno de chamadas.",
@@ -1050,7 +1050,7 @@
   "viewAccounts": "Ver contas",
   "accountsTitle": "Contas de assinatura",
   "accountEmptyTitle": "Sem contas de subscrição",
-  "accountEmptyDescription": "Conectar Codex, Claude, Antigravity ou Grok com OAuth ou credencial JSON. Gerenciar API chaves e parâmetros abaixo API Canais.",
+  "accountEmptyDescription": "Conecte uma assinatura com OAuth. Alguns provedores também aceitam credenciais JSON. Gerencie chaves e endpoints em Canais de API.",
   "providerDisabled": "Este provedor está temporariamente desativado.",
   "backToOverview": "Voltar à visão geral",
   "appearance": "Aparência",
@@ -1739,5 +1739,10 @@
   "claudeResetCardPaused": "Pausado",
   "claudeResetCardRequiresLimit": "Requer limite atingido",
   "claudeResetCardRemaining": "{{left}} / {{total}} restantes",
-  "claudeResetCardsReadOnlyHint": "Detecção somente leitura via consultas de uso. Para evitar risco à conta, resgate diretamente em Configurações do Claude → Uso."
+  "claudeResetCardsReadOnlyHint": "Detecção somente leitura via consultas de uso. Para evitar risco à conta, resgate diretamente em Configurações do Claude → Uso.",
+  "usageCustomDates": "Datas personalizadas",
+  "usageStartDate": "Data de início",
+  "usageEndDate": "Data de término",
+  "usageDateZone": "As datas usam o fuso horário {{zone}}.",
+  "usageExportKeyLimit": "Há muitas chaves de API para exportar. Escolha um período mais curto ou selecione uma única chave."
 }

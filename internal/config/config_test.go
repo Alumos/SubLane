@@ -152,3 +152,15 @@ func TestCredentialsKeyFileIsOptionalAndSeparated(t *testing.T) {
 		t.Fatalf("legacy default changed: %+v %v", defaults, err)
 	}
 }
+
+func TestGoogleUltraPartialConfiguration(t *testing.T) {
+	_, err := Load(func(k string) string {
+		if k == "SUBLANE_GOOGLE_ULTRA_CLIENT_SECRET" {
+			return "synthetic-secret"
+		}
+		return ""
+	})
+	if err == nil {
+		t.Fatal("incomplete OAuth client accepted")
+	}
+}

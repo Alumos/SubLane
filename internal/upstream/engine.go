@@ -81,6 +81,9 @@ func (c *Client) startEngine(parent context.Context, claudeVersions ...string) (
 	port := reservation.Addr().(*net.TCPAddr).Port
 	reservation.Close()
 	cfg := &sdkconfig.Config{Host: "127.0.0.1", Port: port, AuthDir: dir, RemoteManagement: sdkconfig.RemoteManagement{DisableControlPanel: true, DisableAutoUpdatePanel: true}}
+	// The SDK defaults to a process-wide disk cache, shared across executor bootstraps.
+	cfg.KVStore.Disabled = true
+	c.ultra.configure(cfg)
 	claudeVersion := DefaultClaudeVersion
 	if len(claudeVersions) != 0 {
 		claudeVersion = claudeVersions[0]
@@ -206,6 +209,10 @@ func sdkAuth(c accounts.Credential) *core.Auth {
 	}
 	metadata := map[string]any{}
 	for key, value := range c.Metadata {
+		// The device key belongs only to the explicit account refresh path.
+		if key == "dpop" {
+			continue
+		}
 		var v any
 		if json.Unmarshal(value, &v) == nil {
 			metadata[key] = v
@@ -270,7 +277,7 @@ func sdkError(err error) error {
 	}
 	return ErrUpstream
 }
-func (c *Client) runSDK(ctx context.Context, credential accounts.Credential, body []byte, headers http.Header, opts exec.Options) (*http.Response, error) {
+func (c *Client) runSDK(ctx context.Context, credential accounts.Credential, body []byte, headers http.Header, opts exec.Options, images *inlineImages) (*http.Response, error) {
 	ctx = credentialContext(ctx, credential)
 	// Check before protocol dispatch so a Responses channel cannot turn compaction into generation.
 	if opts.Alt == "responses/compact" && credential.Kind() != "codex" {
@@ -338,6 +345,13 @@ func (c *Client) runSDK(ctx context.Context, credential accounts.Credential, bod
 		transport.codex = newCodexIdentity(credential, headers)
 		body = transport.codex.rewriteBody(body)
 	}
+	if images != nil && len(images.values) > 0 {
+		transport.images = images
+		transport.maxRequestBytes = c.MaxRequestBody()
+		// ExecuteStream returns after the Codex POST. Its context can outlive
+		// that upload, so it must not retain references to the image buffers.
+		defer clear(images.values)
+	}
 	transport.validateGeminiStream = credential.Kind() == "antigravity" && (opts.SourceFormat == translator.FormatClaude || opts.SourceFormat == translator.FormatGemini)
 	if !opts.Stream {
 		transport.maxResponseBytes = MaxBody
@@ -393,6 +407,11 @@ func (c *Client) runSDK(ctx context.Context, credential accounts.Credential, bod
 	}
 	opts.Headers, opts.OriginalRequest = clean, body
 	req := exec.Request{Model: request.Model, Payload: body}
+	if provider == "copilot" {
+		if err := c.prepareCopilot(ctx, credential, auth, &req); err != nil {
+			return nil, err
+		}
+	}
 	if !opts.Stream {
 		result, err := executor.Execute(ctx, auth, req, opts)
 		if err != nil {
@@ -478,6 +497,8 @@ func (b *cancelBody) Close() error { b.cancel(); return b.ReadCloser.Close() }
 
 // The SDK may discard Retry-After when converting HTTP failures to errors. Keep the header at the transport boundary.
 type engineTransport struct {
+	images               *inlineImages
+	maxRequestBytes      int64
 	validateGeminiStream bool
 	maxResponseBytes     int64
 	codexVersion         string
@@ -527,6 +548,13 @@ func (t *engineTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		// Apply the durable policy after the pinned SDK's obsolete headers, without mutating its request.
 		r = r.Clone(r.Context())
 		applyGrokVersion(r.Header, t.grokVersion)
+	}
+	if t.images != nil {
+		restored, err := t.images.restore(r, t.maxRequestBytes)
+		if err != nil {
+			return nil, err
+		}
+		r = restored
 	}
 	response, err := t.roundTripConnect(r)
 	if err != nil {

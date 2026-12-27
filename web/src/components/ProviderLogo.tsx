@@ -1,3 +1,4 @@
+import gemini from '@/assets/channels/gemini-color.svg'
 import codex from '@/assets/providers/codex.svg'
 import claude from '@/assets/providers/claude.svg'
 import antigravity from '@/assets/providers/antigravity.svg'
@@ -5,10 +6,11 @@ import type { Provider } from '@/lib/accounts'
 import { Plug } from 'lucide-react'
 import { cn } from '@/lib/cn'
 
-const logos: Record<Exclude<Provider, 'xai' | 'openai'>, string> = {
+const logos: Record<Exclude<Provider, 'xai' | 'copilot' | 'openai'>, string> = {
   codex,
   claude,
   antigravity,
+  'google-ultra': gemini,
 }
 
 export function ProviderLogo({
@@ -29,7 +31,7 @@ export function ProviderLogo({
         className={cn('size-7 shrink-0', className)}
       />
     )
-  if (provider === 'xai')
+  if (provider === 'xai' || provider === 'copilot')
     return (
       <span
         role={alt ? 'img' : undefined}
@@ -41,7 +43,7 @@ export function ProviderLogo({
           className,
         )}
       >
-        xAI
+        {provider === 'xai' ? 'xAI' : 'GH'}
       </span>
     )
   return (

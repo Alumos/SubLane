@@ -13,6 +13,7 @@ import (
 )
 
 type keyHTTP struct {
+	budget    *BodyBudget
 	service   *apikey.Service
 	groups    *groups.Service
 	gateway   *gateway.Service

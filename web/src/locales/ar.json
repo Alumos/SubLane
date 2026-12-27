@@ -793,7 +793,7 @@
   "callbackURL": "Callback URL",
   "callbackHint": "بعد التوقيع على الصفحة المحلية قد لا تحمل نسخة عنوانها الكامل من حانة عنوان المصفوفة",
   "completeAuthorization": "الإذن الكامل",
-  "deviceAuthorizationInstructions": "افتح الباب Grok صفحة التصريح و الموافقة على رمز الجهاز هذه النافذة ستربط حسابك تلقائياً",
+  "deviceAuthorizationInstructions": "افتح الباب {{provider}} صفحة التصريح و الموافقة على رمز الجهاز هذه النافذة ستربط حسابك تلقائياً",
   "deviceCode": "شفرة النبلاء",
   "deviceAuthorizationWaiting": "في انتظار الموافقة في منظفك...",
   "authorizationInstructions": "افتح صفحة ترخيص المزود، ووقع، ثم العودة إلى هنا مع النداء الأخير.",
@@ -1050,7 +1050,7 @@
   "viewAccounts": "حسابات اليقظة",
   "accountsTitle": "حسابات الاشتراك",
   "accountEmptyTitle": "لا توجد حسابات اشتراك",
-  "accountEmptyDescription": "Connect Codex, Claude, Antigravity أو Grok مع OAuth أو عقيدة JSON- الإدارة API مفاتيح ونقاط نهاية تحت API القنوات.",
+  "accountEmptyDescription": "اربط الاشتراك باستخدام OAuth. يقبل بعض المزوّدين أيضًا بيانات اعتماد JSON. يمكنك إدارة المفاتيح ونقاط النهاية من قنوات API.",
   "providerDisabled": "هذا المزود معوق مؤقتاً",
   "backToOverview": "العودة إلى الاستعراض العام",
   "appearance": "المظهر",
@@ -1754,5 +1754,10 @@
   "claudeResetCardPaused": "متوقف مؤقتاً",
   "claudeResetCardRequiresLimit": "يتطلب بلوغ الحد",
   "claudeResetCardRemaining": "المتبقي {{left}} / {{total}}",
-  "claudeResetCardsReadOnlyHint": "اكتشاف للقراءة فقط عبر فحص الاستخدام. لتجنب مخاطر الحساب، استخدم البطاقة مباشرة من إعدادات Claude ← الاستخدام."
+  "claudeResetCardsReadOnlyHint": "اكتشاف للقراءة فقط عبر فحص الاستخدام. لتجنب مخاطر الحساب، استخدم البطاقة مباشرة من إعدادات Claude ← الاستخدام.",
+  "usageCustomDates": "تواريخ مخصصة",
+  "usageStartDate": "تاريخ البدء",
+  "usageEndDate": "تاريخ الانتهاء",
+  "usageDateZone": "تُحسب التواريخ حسب المنطقة الزمنية {{zone}}.",
+  "usageExportKeyLimit": "عدد مفاتيح API كبير جدًا للتصدير. اختر فترة أقصر أو مفتاحًا واحدًا."
 }

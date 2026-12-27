@@ -52,6 +52,36 @@ const (
 	continuationAffinity
 )
 
+// Inspect the blocks while the decoder has a view of the original JSON.
+// Keeping content as RawMessage would copy every inline image for routing.
+type affinityContent struct {
+	present, opaque bool
+}
+
+func (c *affinityContent) UnmarshalJSON(raw []byte) error {
+	*c = affinityContent{}
+	if raw[0] == '"' {
+		c.present = len(raw) > 2
+		return nil
+	}
+	var blocks []struct {
+		Type             string          `json:"type"`
+		Signature        json.RawMessage `json:"signature"`
+		ThoughtSignature json.RawMessage `json:"thoughtSignature"`
+	}
+	if json.Unmarshal(raw, &blocks) != nil {
+		return nil
+	}
+	c.present = len(blocks) > 0
+	for _, block := range blocks {
+		if block.Type == "thinking" || block.Type == "redacted_thinking" || block.Type == "compaction" || len(block.Signature) > 0 || len(block.ThoughtSignature) > 0 {
+			c.opaque = true
+			break
+		}
+	}
+	return nil
+}
+
 // A complete portable transcript can change models; opaque provider state must
 // stay on its original account even when readable history accompanies it.
 func requestAffinity(input map[string]json.RawMessage, kind Kind) affinityMode {
@@ -70,8 +100,8 @@ func requestAffinity(input map[string]json.RawMessage, kind Kind) affinityMode {
 		Type             string            `json:"type"`
 		Role             string            `json:"role"`
 		EncryptedContent json.RawMessage   `json:"encrypted_content"`
-		Content          json.RawMessage   `json:"content"`
-		Parts            json.RawMessage   `json:"parts"`
+		Content          affinityContent   `json:"content"`
+		Parts            affinityContent   `json:"parts"`
 		ToolCalls        []json.RawMessage `json:"tool_calls"`
 		CallID           string            `json:"call_id"`
 		Name             string            `json:"name"`
@@ -89,24 +119,10 @@ func requestAffinity(input map[string]json.RawMessage, kind Kind) affinityMode {
 		if kind.IsGemini() {
 			blocks = item.Parts
 		}
-		var content []struct {
-			Type             string          `json:"type"`
-			Signature        json.RawMessage `json:"signature"`
-			ThoughtSignature json.RawMessage `json:"thoughtSignature"`
+		if blocks.opaque {
+			return continuationAffinity
 		}
-		hasContent := false
-		if json.Unmarshal(blocks, &content) == nil {
-			hasContent = len(content) > 0
-			for _, block := range content {
-				if block.Type == "thinking" || block.Type == "redacted_thinking" || block.Type == "compaction" || len(block.Signature) > 0 || len(block.ThoughtSignature) > 0 {
-					return continuationAffinity
-				}
-			}
-		} else {
-			var text string
-			hasContent = json.Unmarshal(blocks, &text) == nil && text != ""
-		}
-		history = history || item.Role == role && (hasContent || len(item.ToolCalls) > 0) ||
+		history = history || item.Role == role && (blocks.present || len(item.ToolCalls) > 0) ||
 			item.Type == "function_call" && item.CallID != "" && item.Name != "" && item.Arguments != nil
 	}
 	// Compaction produces provider state and must not authorize account rebinding.

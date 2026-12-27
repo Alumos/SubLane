@@ -793,7 +793,7 @@
   "callbackURL": "URL de rappel",
   "callbackHint": "Après la connexion, la page localhost ne peut pas charger. Copiez son adresse complète depuis la barre d'adresse du navigateur et collez-la ici.",
   "completeAuthorization": "Autorisation complète",
-  "deviceAuthorizationInstructions": "Ouvrir la Grok page d'autorisation et approuver le code de l'appareil. Cette fenêtre connectera automatiquement votre compte.",
+  "deviceAuthorizationInstructions": "Ouvrir la {{provider}} page d'autorisation et approuver le code de l'appareil. Cette fenêtre connectera automatiquement votre compte.",
   "deviceCode": "Code du périphérique",
   "deviceAuthorizationWaiting": "En attente d'approbation dans votre navigateur...",
   "authorizationInstructions": "Ouvrez la page d'autorisation du fournisseur, connectez-vous, puis retournez ici avec l'URL complète du callback.",
@@ -1050,7 +1050,7 @@
   "viewAccounts": "Affichage des comptes",
   "accountsTitle": "Comptes d’abonnement",
   "accountEmptyTitle": "Pas de comptes d'abonnement",
-  "accountEmptyDescription": "Connexion Codex, Claude, Antigravity ou Grok avec OAuth ou d ' un titre de créance JSON. Gérer API clés et paramètres sous API les chaînes.",
+  "accountEmptyDescription": "Connectez un abonnement avec OAuth. Certains fournisseurs acceptent aussi les identifiants JSON. Gérez les clés et les points de terminaison dans les canaux API.",
   "providerDisabled": "Ce fournisseur est temporairement désactivé.",
   "backToOverview": "Retour à l'aperçu",
   "appearance": "Apparence",
@@ -1739,5 +1739,10 @@
   "claudeResetCardPaused": "En pause",
   "claudeResetCardRequiresLimit": "Limite requise",
   "claudeResetCardRemaining": "{{left}} / {{total}} restantes",
-  "claudeResetCardsReadOnlyHint": "Détection en lecture seule via les relevés d’utilisation. Pour éviter tout risque de blocage, utilisez-les directement dans Paramètres Claude → Utilisation."
+  "claudeResetCardsReadOnlyHint": "Détection en lecture seule via les relevés d’utilisation. Pour éviter tout risque de blocage, utilisez-les directement dans Paramètres Claude → Utilisation.",
+  "usageCustomDates": "Dates personnalisées",
+  "usageStartDate": "Date de début",
+  "usageEndDate": "Date de fin",
+  "usageDateZone": "Les dates utilisent le fuseau horaire {{zone}}.",
+  "usageExportKeyLimit": "Trop de clés API à exporter. Choisissez une période plus courte ou sélectionnez une seule clé."
 }

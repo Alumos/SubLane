@@ -148,7 +148,7 @@ func (c *Client) channelResponses(ctx context.Context, executor core.ProviderExe
 		if json.Unmarshal(limit, &tokens) != nil || tokens <= 0 {
 			return nil, ErrInput
 		}
-		// The SDK's Codex conversion drops native limits; an API channel must retain the caller's ceiling.
+		// Preserve the caller's exact limit across native protocol conversions.
 		input["max_output_tokens"] = limit
 	}
 	input["stream"], _ = json.Marshal(opts.Stream)

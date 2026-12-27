@@ -793,7 +793,7 @@
   "callbackURL": "콜백 URL",
   "callbackHint": "로그인 후 localhost 페이지가 로드되지 않을 수 있습니다. 브라우저 주소 표시줄에서 전체 주소를 복사하여 여기에 붙여넣으세요.",
   "completeAuthorization": "완전한 승인",
-  "deviceAuthorizationInstructions": "Grok 인증 페이지를 열고 장치 코드를 승인하세요. 이 창은 귀하의 계정을 자동으로 연결합니다.",
+  "deviceAuthorizationInstructions": "{{provider}} 인증 페이지를 열고 장치 코드를 승인하세요. 이 창은 귀하의 계정을 자동으로 연결합니다.",
   "deviceCode": "장치 코드",
   "deviceAuthorizationWaiting": "브라우저에서 승인을 기다리는 중…",
   "authorizationInstructions": "공급자 인증 페이지를 열고 로그인한 다음 전체 콜백 URL을 가지고 여기로 돌아오세요.",
@@ -1050,7 +1050,7 @@
   "viewAccounts": "계정 보기",
   "accountsTitle": "구독 계정",
   "accountEmptyTitle": "구독 계정 없음",
-  "accountEmptyDescription": "Codex, Claude, Antigravity 또는 Grok을 OAuth 또는 자격 증명 JSON와 연결합니다. API 채널에서 API 키와 엔드포인트를 관리합니다.",
+  "accountEmptyDescription": "OAuth로 구독 계정을 연결하세요. 일부 제공업체는 JSON 인증 정보도 지원합니다. API 키와 엔드포인트는 API 채널에서 관리하세요.",
   "providerDisabled": "이 공급자는 일시적으로 비활성화되었습니다.",
   "backToOverview": "개요로 돌아가기",
   "appearance": "모양",
@@ -1734,5 +1734,10 @@
   "claudeResetCardPaused": "일시 중지됨",
   "claudeResetCardRequiresLimit": "한도 도달 시 사용 가능",
   "claudeResetCardRemaining": "{{left}} / {{total}} 남음",
-  "claudeResetCardsReadOnlyHint": "사용량 조회를 통한 읽기 전용 감지입니다. 계정 제재 위험을 피하려면 공식 Claude 설정 → 사용량 페이지에서 직접 사용하세요."
+  "claudeResetCardsReadOnlyHint": "사용량 조회를 통한 읽기 전용 감지입니다. 계정 제재 위험을 피하려면 공식 Claude 설정 → 사용량 페이지에서 직접 사용하세요.",
+  "usageCustomDates": "사용자 지정 날짜",
+  "usageStartDate": "시작일",
+  "usageEndDate": "종료일",
+  "usageDateZone": "날짜는 {{zone}} 시간대를 기준으로 합니다.",
+  "usageExportKeyLimit": "내보낼 API 키가 너무 많습니다. 기간을 줄이거나 키를 하나만 선택하세요."
 }

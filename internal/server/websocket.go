@@ -6,6 +6,8 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -71,20 +73,34 @@ func (h *keyHTTP) websocket(w http.ResponseWriter, r *http.Request) {
 	conn.SetReadLimit(h.gateway.MaxRequestBody())
 	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Minute))
 	conn.SetPongHandler(func(string) error { return conn.SetReadDeadline(time.Now().Add(5 * time.Minute)) })
-	messages := make(chan []byte, 1)
+	type incoming struct {
+		data []byte
+		body *budgetReader
+		err  error
+	}
+	// The reader owns the reservation until the turn accepts it. No buffered
+	// messages may be left with unclaimed reservations on disconnect.
+	messages := make(chan incoming)
 	go func() {
 		defer cancel()
 		for {
-			kind, data, err := conn.ReadMessage()
+			kind, reader, err := conn.NextReader()
 			if err != nil {
 				return
 			}
 			if kind != websocket.TextMessage && kind != websocket.BinaryMessage {
 				continue
 			}
+			body := h.budgetReader(reader)
+			data, err := io.ReadAll(body)
+			if err != nil && !errors.Is(err, gateway.ErrBusy) {
+				body.release()
+				return
+			}
 			select {
-			case messages <- data:
+			case messages <- incoming{data, body, err}:
 			case <-ctx.Done():
+				body.release()
 				return
 			}
 		}
@@ -129,11 +145,22 @@ func (h *keyHTTP) websocket(w http.ResponseWriter, r *http.Request) {
 		headers.Set("Session_id", "ws-"+randomID())
 	}
 	conversation := gateway.Conversation{MaxRequestBody: h.gateway.MaxRequestBody()}
+	var active *budgetReader
+	defer func() {
+		if active != nil {
+			active.release()
+		}
+	}()
 	for {
+		if active != nil {
+			active.release()
+			active = nil
+		}
 		select {
 		case <-ctx.Done():
 			return
 		case message := <-messages:
+			active = message.body
 			started := time.Now()
 			// Authentication failures must not inherit the preceding turn's request ID.
 			turnID = ""
@@ -145,7 +172,16 @@ func (h *keyHTTP) websocket(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			stage = "normalize"
-			normalized, prewarm, err := conversation.Normalize(message)
+			var normalized []byte
+			var prewarm bool
+			err = message.err
+			if err == nil {
+				normalized, prewarm, err = conversation.Normalize(message.data)
+			}
+			if err == nil {
+				// Incremental turns may expand into a much larger transcript.
+				err = active.reserve(int64(len(normalized)))
+			}
 			if err != nil {
 				failedCtx := gateway.WithRequestIdentity(ctx, principal.KeyID, "websocket")
 				turnID = gateway.RequestID(failedCtx)

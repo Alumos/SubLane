@@ -51,6 +51,9 @@ type DevicePendingError struct{ SlowDown bool }
 func (e *DevicePendingError) Error() string { return "device_authorization_pending" }
 
 func (c *Client) BeginDevice(ctx context.Context, provider string) (DeviceAuthorization, error) {
+	if provider == "copilot" {
+		return c.beginCopilot(ctx)
+	}
 	if provider != "xai" {
 		return DeviceAuthorization{}, ErrInput
 	}
@@ -80,6 +83,9 @@ func (c *Client) BeginDevice(ctx context.Context, provider string) (DeviceAuthor
 }
 
 func (c *Client) ExchangeDevice(ctx context.Context, provider, code string) (accounts.Credential, error) {
+	if provider == "copilot" && code != "" && len(code) <= 16384 {
+		return c.exchangeCopilot(ctx, code)
+	}
 	if provider != "xai" || code == "" || len(code) > 16384 {
 		return accounts.Credential{}, ErrInput
 	}

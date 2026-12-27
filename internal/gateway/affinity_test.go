@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -348,5 +349,16 @@ func TestAffinityModelSwitchChecksDestinationQuota(t *testing.T) {
 				t.Fatal("model switch used the wrong provider quota", err)
 			}
 		})
+	}
+}
+
+func BenchmarkImageRouting(b *testing.B) {
+	image := strings.Repeat("A", 1<<20)
+	input := map[string]json.RawMessage{"input": json.RawMessage(`[{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,` + image + `"},{"type":"input_text","text":"synthetic"}]}]`)}
+	b.ReportAllocs()
+	for b.Loop() {
+		if requestAffinity(input, Responses) != pinnedAffinity || messageSession(input, Responses) == "" {
+			b.Fatal("image routing changed")
+		}
 	}
 }

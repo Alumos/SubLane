@@ -55,7 +55,7 @@ func (c *Client) Gemini(ctx context.Context, credential accounts.Credential, raw
 	if err := ValidateGemini(raw, c.MaxRequestBody()); err != nil {
 		return nil, err
 	}
-	response, err := c.runSDK(ctx, credential, raw, headers, exec.Options{Stream: stream, SourceFormat: translator.FormatGemini, ResponseFormat: translator.FormatGemini})
+	response, err := c.runSDK(ctx, credential, raw, headers, exec.Options{Stream: stream, SourceFormat: translator.FormatGemini, ResponseFormat: translator.FormatGemini}, nil)
 	if err != nil {
 		return nil, err
 	}

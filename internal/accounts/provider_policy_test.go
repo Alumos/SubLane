@@ -55,3 +55,18 @@ func TestCodexOnlyAccountPolicyPreservesButBlocksOtherProviders(t *testing.T) {
 		t.Fatal("Codex authorization blocked", err)
 	}
 }
+
+func TestUltraRequiresConfiguredClient(t *testing.T) {
+	s := &Service{}
+	if s.ProviderEnabled("google-ultra") || !s.ProviderEnabled("copilot") {
+		t.Fatal("unconfigured Google AI Ultra eligible for routing")
+	}
+	s.EnableUltra()
+	if !s.ProviderEnabled("google-ultra") {
+		t.Fatal("configured provider unavailable")
+	}
+	s.RestrictToCodex()
+	if s.ProviderEnabled("google-ultra") {
+		t.Fatal("demo exposed Ultra")
+	}
+}

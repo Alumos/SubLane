@@ -2,8 +2,11 @@ package upstream
 
 import (
 	"context"
-	"github.com/murongg/SubLane/internal/accounts"
+	"os"
+	"path/filepath"
 	"testing"
+
+	"github.com/murongg/SubLane/internal/accounts"
 )
 
 func TestEngineBootstrapsExecutorsWithoutCredentialMirror(t *testing.T) {
@@ -19,6 +22,9 @@ func TestEngineBootstrapsExecutorsWithoutCredentialMirror(t *testing.T) {
 	}
 	if len(client.runtime.manager.List()) != 0 {
 		t.Fatal("SDK must not become a second credential store")
+	}
+	if _, err := os.Stat(filepath.Join(client.runtime.dir, "kv.db")); !os.IsNotExist(err) {
+		t.Fatalf("SDK cache must stay in memory, kv.db stat error: %v", err)
 	}
 }
 

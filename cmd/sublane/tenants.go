@@ -79,6 +79,7 @@ func (r *tenantRegistry) AllowanceAlerts(ctx context.Context, id int64) ([]alert
 const runtimeIdleTimeout = 5 * time.Minute
 
 type tenantRegistry struct {
+	bodyBudget        server.BodyBudget
 	metrics           *metrics.Collector
 	mu                sync.RWMutex
 	runtimes          map[int64]*tenantRuntime
@@ -211,6 +212,9 @@ func (r *tenantRegistry) buildRuntime(id int64, loginLimiter, enrollmentLimiter 
 	if r.mihomo != nil {
 		accountService.SetProxyRuntime(r.mihomo.Resolve, r.mihomo.RemoveNode)
 	}
+	if r.provider != nil && r.provider.UltraEnabled() {
+		accountService.EnableUltra()
+	}
 	policy := r.gatewayPolicy
 	if policy.Capacity == 0 {
 		policy = gateway.DefaultPolicy()
@@ -229,7 +233,8 @@ func (r *tenantRegistry) buildRuntime(id int64, loginLimiter, enrollmentLimiter 
 		dataDir, codexVersions, grokVersions, claudeVersions = r.dataDir, r.versions, r.grokVersions, r.claudeVersions
 	}
 	handler := server.New(server.Options{
-		DataDir: dataDir, CredentialsKeyFile: r.keyFile, Assets: r.assets, Version: r.version, StartedAt: r.started,
+		BodyBudget: &r.bodyBudget,
+		DataDir:    dataDir, CredentialsKeyFile: r.keyFile, Assets: r.assets, Version: r.version, StartedAt: r.started,
 		Ping: r.db.PingContext, Audit: audit.NewForTenant(r.db, id), Auth: r.auth,
 		Alerts:  r.alerts,
 		Content: rules,

@@ -333,8 +333,12 @@ func hasAPIKeyMaterial(m map[string]json.RawMessage) bool {
 	return false
 }
 
+func importableProvider(provider string) bool {
+	return SubscriptionProvider(provider) && provider != "copilot" && provider != "google-ultra"
+}
+
 func resolveImportProvider(expected string, top, creds, tokens map[string]json.RawMessage, authMode string) (string, error) {
-	if expected != "" && !SubscriptionProvider(expected) {
+	if expected != "" && !importableProvider(expected) {
 		return "", ErrInput
 	}
 	hasOAuthShape := creds != nil || tokens != nil || strings.EqualFold(authMode, "chatgpt") || strings.EqualFold(authMode, "oauth")
