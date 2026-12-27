@@ -906,3 +906,90 @@ it('loads and displays the Grok subscription allowance on its account card', asy
   await screen.findByText('62.5% remaining')
   expect(screen.getByText('7-day limit')).toBeTruthy()
 })
+
+it('imports a Sub2API batch export with preview filtering and reports per-item results', async () => {
+  let accounts: (typeof account)[] = []
+  let batchBody: unknown = null
+  vi.stubGlobal(
+    'fetch',
+    vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      if (url === '/api/auth/state')
+        return Promise.resolve(response(authenticated))
+      if (url === '/api/accounts/import/batch' && init?.method === 'POST') {
+        batchBody = JSON.parse(String(init.body))
+        accounts = [account]
+        return Promise.resolve(
+          response({
+            imported: 1,
+            skipped: 1,
+            failed: 0,
+            results: [
+              {
+                index: 0,
+                name: 'Sub2 Seat 1',
+                provider: 'codex',
+                format: 'sub2',
+                status: 'imported',
+                refreshed: true,
+                account,
+              },
+              {
+                index: 1,
+                name: 'Sub2 Seat 2',
+                provider: 'codex',
+                format: 'sub2',
+                status: 'skipped',
+                error: 'account_exists',
+              },
+            ],
+          }),
+        )
+      }
+      return Promise.resolve(response({ accounts, proxies: [] }))
+    }),
+  )
+  const user = userEvent.setup()
+  open()
+  await screen.findByText('No subscription accounts')
+  await user.click(screen.getByRole('button', { name: 'Add account' }))
+  const dialog = await screen.findByRole('dialog')
+  await user.click(
+    within(dialog).getByRole('button', { name: 'Import auth.json' }),
+  )
+  await user.click(within(dialog).getByLabelText('auth.json contents'))
+  await user.paste(
+    JSON.stringify({
+      accounts: [
+        {
+          name: 'Sub2 Seat 1',
+          platform: 'openai',
+          type: 'oauth',
+          credentials: { refresh_token: 'rt-seat-1' },
+        },
+        {
+          name: 'Sub2 Seat 2',
+          platform: 'openai',
+          type: 'oauth',
+          credentials: {
+            access_token: 'at-seat-2',
+            refresh_token: 'rt-seat-2',
+            chatgpt_account_id: 'org-2',
+          },
+        },
+        {
+          name: 'Ignored Key',
+          platform: 'openai',
+          type: 'api_key',
+          credentials: { api_key: 'sk-ignored' },
+        },
+      ],
+    }),
+  )
+  await within(dialog).findByText('Selected 2 of 3 accounts')
+  expect(within(dialog).getByText('Auto-complete token')).toBeTruthy()
+  expect(within(dialog).getByText('API key (skipped)')).toBeTruthy()
+  await user.click(within(dialog).getByRole('button', { name: 'Import (2)' }))
+  await within(dialog).findByText('Imported 1, skipped 1, failed 0.')
+  expect(within(dialog).getByText('Token completed')).toBeTruthy()
+  expect((batchBody as { items: unknown[] }).items).toHaveLength(2)
+})

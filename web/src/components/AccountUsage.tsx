@@ -1,18 +1,20 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Info, RefreshCw } from 'lucide-react'
+import { ArrowUpRight, Info, RefreshCw } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import {
   refreshUsage,
   usageOptions,
   usagePace,
   usageReasonKey,
+  type ResetGrant,
   type UsagePace,
   type UsageResource,
   type UsageWindow,
 } from '@/lib/usage'
 import { cn } from '@/lib/cn'
 import { Button } from './ui/Button'
+import { Status } from './Status'
 import { useTimeZone } from '@/lib/timezone'
 import { ApiError } from '@/lib/request'
 import type { Provider } from '@/lib/accounts'
@@ -92,18 +94,22 @@ export function AccountUsage({
         <h3 className="text-xs font-medium text-muted-foreground">
           {t('accountUsage')}
         </h3>
-        {query.data && provider === 'codex' && (
-          <p className="text-xs tabular-nums text-muted-foreground">
-            {t('usageResetCredits', {
-              count:
-                query.data.reset_credits === null
-                  ? t('usageResetCreditsUnknown')
-                  : new Intl.NumberFormat(locale).format(
-                      query.data.reset_credits,
-                    ),
-            })}
-          </p>
-        )}
+        {query.data &&
+          (provider === 'codex' ||
+            (provider === 'claude' &&
+              (query.data.reset_credits !== null ||
+                query.data.reset_grants.length > 0))) && (
+            <p className="text-xs tabular-nums text-muted-foreground">
+              {t('usageResetCredits', {
+                count:
+                  query.data.reset_credits === null
+                    ? t('usageResetCreditsUnknown')
+                    : new Intl.NumberFormat(locale).format(
+                        query.data.reset_credits,
+                      ),
+              })}
+            </p>
+          )}
       </div>
       {query.isPending && (
         <p role="status" className="text-xs text-muted-foreground">
@@ -173,6 +179,14 @@ export function AccountUsage({
               })}
             </Button>
           )}
+          {provider === 'claude' &&
+            (query.data.reset_grants.length > 0 ||
+              (query.data.reset_credits ?? 0) > 0) && (
+              <ClaudeResetGrants
+                grants={query.data.reset_grants}
+                now={snapshotNow}
+              />
+            )}
         </div>
       )}
       <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
@@ -365,6 +379,105 @@ function QuotaWindow({
           <p className="mt-1.5 leading-5">{t('usagePaceExplanation')}</p>
         </details>
       )}
+    </div>
+  )
+}
+
+function ClaudeResetGrants({
+  grants,
+  now,
+}: {
+  grants: ResetGrant[]
+  now: number
+}) {
+  const { t, i18n } = useTranslation()
+  const timeZone = useTimeZone()
+  const locale = i18n.resolvedLanguage ?? 'en'
+  const dates = new Intl.DateTimeFormat(locale, {
+    timeZone,
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  })
+  const nowSec = Math.floor(now / 1000)
+  return (
+    <div className="space-y-2.5 rounded-lg border border-border bg-muted/30 p-3 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="font-medium">{t('claudeResetCardsTitle')}</span>
+        <a
+          href="https://claude.ai/settings/usage"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-1 text-muted-foreground underline underline-offset-4 hover:text-foreground"
+        >
+          {t('claudeResetCardsOpenOfficial')}
+          <ArrowUpRight className="size-3" aria-hidden="true" />
+        </a>
+      </div>
+      {grants.length > 0 && (
+        <ul className="space-y-2">
+          {grants.map((grant) => {
+            const expired =
+              grant.ends_at !== null &&
+              grant.ends_at !== undefined &&
+              grant.ends_at <= nowSec
+            const expiringSoon =
+              !expired &&
+              grant.ends_at !== null &&
+              grant.ends_at !== undefined &&
+              grant.ends_at - nowSec <= 86400
+            const exhausted = grant.resets_left <= 0
+            const stateKey = expired
+              ? 'resetCardExpired'
+              : grant.paused
+                ? 'claudeResetCardPaused'
+                : exhausted
+                  ? 'resetCardRedeemed'
+                  : grant.use_requires_limit && !grant.usable_now
+                    ? 'claudeResetCardRequiresLimit'
+                    : 'resetCardAvailable'
+            const statusKind =
+              stateKey === 'resetCardAvailable'
+                ? 'success'
+                : stateKey === 'claudeResetCardRequiresLimit'
+                  ? 'info'
+                  : 'neutral'
+            return (
+              <li
+                key={grant.id}
+                className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-border/60 pt-2 first:border-t-0 first:pt-0"
+              >
+                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                  <span className="font-medium">
+                    {grant.label || t('resetCardDefaultTitle')}
+                  </span>
+                  <Status kind={statusKind}>{t(stateKey)}</Status>
+                  <span className="tabular-nums text-muted-foreground">
+                    {t('claudeResetCardRemaining', {
+                      left: grant.resets_left,
+                      total: grant.resets_total,
+                    })}
+                  </span>
+                </div>
+                <span
+                  className={cn(
+                    'tabular-nums',
+                    expiringSoon ? 'text-warning' : 'text-muted-foreground',
+                  )}
+                >
+                  {grant.ends_at === null || grant.ends_at === undefined
+                    ? t('resetCardNoExpiry')
+                    : t('resetCardExpires', {
+                        date: dates.format(grant.ends_at * 1000),
+                      })}
+                </span>
+              </li>
+            )
+          })}
+        </ul>
+      )}
+      <p className="leading-5 text-muted-foreground">
+        {t('claudeResetCardsReadOnlyHint')}
+      </p>
     </div>
   )
 }

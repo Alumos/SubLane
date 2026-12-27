@@ -12,10 +12,27 @@ import (
 
 var ErrUsageUnsupported = errors.New("provider_usage_unsupported")
 
+// ResetGrant represents a read-only promotional or banked usage-limit reset grant
+// (such as Anthropic's cedar_ember limit resets). SubLane reports these grants for
+// visibility without performing automated redemption.
+type ResetGrant struct {
+	ID               string   `json:"id"`
+	Label            string   `json:"label,omitempty"`
+	ResetsTotal      int64    `json:"resets_total"`
+	ResetsLeft       int64    `json:"resets_left"`
+	StartsAt         *int64   `json:"starts_at,omitempty"`
+	EndsAt           *int64   `json:"ends_at,omitempty"`
+	UsableNow        bool     `json:"usable_now"`
+	UseRequiresLimit bool     `json:"use_requires_limit,omitempty"`
+	Paused           bool     `json:"paused,omitempty"`
+	Clears           []string `json:"clears,omitempty"`
+}
+
 type Usage struct {
 	ReadStartedAt int64        `json:"read_started_at,omitempty"`
 	Limits        []UsageLimit `json:"limits"`
 	ResetCredits  *int64       `json:"reset_credits"`
+	ResetGrants   []ResetGrant `json:"reset_grants,omitempty"`
 	UpdatedAt     int64        `json:"updated_at"`
 }
 

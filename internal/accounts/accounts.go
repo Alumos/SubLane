@@ -156,17 +156,96 @@ func (s *Service) ImportProvider(ctx context.Context, provider, name string, raw
 	return s.ImportProviderWithProxy(ctx, provider, name, raw, replaceID, "")
 }
 func (s *Service) ImportProviderWithProxy(ctx context.Context, provider, name string, raw []byte, replaceID, proxyID string) (Account, error) {
-	if provider == "" {
-		provider = "codex"
+	account, _, err := s.ImportProviderWithRefresher(ctx, provider, name, raw, replaceID, proxyID, nil)
+	return account, err
+}
+
+// ImportProviderWithRefresher imports a credential from Codex CLI, CPA, or Sub2API JSON.
+// For subscription providers, if refresh_token is valid but access_token or account_id is
+// missing and refresh is provided, it resolves the bound proxy and executes a one-shot
+// OAuth refresh outside locks/transactions to complete the credential before persisting.
+func (s *Service) ImportProviderWithRefresher(
+	ctx context.Context,
+	provider, name string,
+	raw []byte,
+	replaceID, proxyID string,
+	refresh func(context.Context, Credential) (Credential, error),
+) (Account, bool, error) {
+	if provider != "" && !s.ProviderEnabled(provider) {
+		return Account{}, false, ErrProviderDisabled
 	}
-	if !s.ProviderEnabled(provider) {
-		return Account{}, ErrProviderDisabled
+	if provider == "openai" {
+		credential, err := ParseFor(provider, raw)
+		if err != nil {
+			return Account{}, false, err
+		}
+		account, err := s.save(ctx, name, credential, replaceID, proxyID, "unverified")
+		return account, false, err
 	}
-	credential, err := ParseFor(provider, raw)
+	parsed, err := ParseImport(provider, raw)
 	if err != nil {
-		return Account{}, err
+		return Account{}, false, err
 	}
-	return s.save(ctx, name, credential, replaceID, proxyID, "unverified")
+	return s.SaveParsedImport(ctx, name, parsed, replaceID, proxyID, refresh)
+}
+
+// SaveParsedImport completes (when NeedsRefresh is set) and persists a ParsedImport.
+func (s *Service) SaveParsedImport(
+	ctx context.Context,
+	name string,
+	parsed ParsedImport,
+	replaceID, proxyID string,
+	refresh func(context.Context, Credential) (Credential, error),
+) (Account, bool, error) {
+	if !s.ProviderEnabled(parsed.Provider) {
+		return Account{}, false, ErrProviderDisabled
+	}
+	if name == "" && replaceID == "" {
+		name = parsed.Name
+	}
+	if _, err := NormalizeName(name); err != nil {
+		return Account{}, false, err
+	}
+	credential := parsed.Credential
+	status := "unverified"
+	refreshed := false
+	if parsed.NeedsRefresh {
+		if refresh == nil {
+			return Account{}, false, ErrInput
+		}
+		effectiveProxyID := proxyID
+		if replaceID != "" {
+			existing, err := s.Get(ctx, replaceID)
+			if err != nil {
+				return Account{}, false, err
+			}
+			if existing.Provider != parsed.Provider {
+				return Account{}, false, ErrIdentity
+			}
+			if proxyID != "" && proxyID != existing.ProxyID {
+				return Account{}, false, ErrProxyInput
+			}
+			effectiveProxyID = existing.ProxyID
+		}
+		proxyURL, err := s.ProxyURL(ctx, effectiveProxyID)
+		if err != nil {
+			return Account{}, false, err
+		}
+		partial := credential
+		partial.ProxyURL = proxyURL
+		completed, err := refresh(ctx, partial)
+		if err != nil {
+			return Account{}, false, err
+		}
+		credential = mergeCompletedImport(partial, completed)
+		if err := credential.validate(); err != nil {
+			return Account{}, false, err
+		}
+		status = "ready"
+		refreshed = true
+	}
+	account, err := s.save(ctx, name, credential, replaceID, proxyID, status)
+	return account, refreshed, err
 }
 
 func (s *Service) Authorize(ctx context.Context, name string, credential Credential, replaceID string) (Account, error) {
