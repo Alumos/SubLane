@@ -491,6 +491,7 @@ func enrichNonCodexCredential(c *Credential, provider string, top, creds, extra 
 		{"claude_device_ids", []string{"claude_device_ids"}},
 		{"project_id", []string{"project_id", "projectId"}},
 		{"token_type", []string{"token_type", "tokenType"}},
+		{"scope", []string{"scope"}},
 	}
 	for _, spec := range metaKeys {
 		for _, src := range metaSources {

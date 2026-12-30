@@ -840,7 +840,11 @@ export function ConnectAccount({
                       id="callback-hint"
                       className="text-sm leading-6 text-muted-foreground"
                     >
-                      {t('callbackHint')}
+                      {t(
+                        provider === 'claude'
+                          ? 'callbackHintClaude'
+                          : 'callbackHint',
+                      )}
                     </p>
                   </div>
                 )}

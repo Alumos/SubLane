@@ -32,7 +32,7 @@ export const providerLabels: Record<Provider, string> = {
 export const callbackURLs: Partial<Record<Provider, string>> = {
   'google-ultra': 'http://127.0.0.1:8787/oauth2callback',
   codex: 'http://localhost:1455/auth/callback',
-  claude: 'http://localhost:54545/callback',
+  claude: 'https://platform.claude.com/oauth/code/callback',
   antigravity: 'http://localhost:51121/oauth-callback',
 }
 
@@ -64,6 +64,7 @@ const authorizationSchema = z.object({
       url.protocol === 'https:' &&
       [
         'auth.openai.com',
+        'claude.com',
         'claude.ai',
         'accounts.google.com',
         'github.com',

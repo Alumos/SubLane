@@ -792,6 +792,7 @@
   "copyAuthorization": "Link zur Kopierautorisierung",
   "callbackURL": "Callback URL",
   "callbackHint": "Nach der Anmeldung wird die localhost-Seite möglicherweise nicht geladen. Kopieren Sie die vollständige Adresse aus der Browser-Adressleiste und fügen Sie sie hier ein.",
+  "callbackHintClaude": "Kopieren Sie nach der Anmeldung den auf der Claude-Seite angezeigten Autorisierungscode (code#state) oder die vollständige Callback-URL und fügen Sie sie hier ein.",
   "completeAuthorization": "Vollständige Genehmigung",
   "deviceAuthorizationInstructions": "Offene {{provider}} Autorisierungsseite und Genehmigung des Gerätecodes. Dieses Fenster verbindet Ihr Konto automatisch.",
   "deviceCode": "Gerätecode",

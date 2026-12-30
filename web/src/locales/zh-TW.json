@@ -792,6 +792,7 @@
   "copyAuthorization": "複製授權連結",
   "callbackURL": "回呼地址",
   "callbackHint": "登入後，localhost 頁面可能無法開啟。請複製瀏覽器網址列中的完整地址，並貼上到這裡。",
+  "callbackHintClaude": "登入後，請複製 Claude 回呼頁顯示的授權碼（code#state）或完整回呼地址，並貼上到這裡。",
   "completeAuthorization": "完成授權",
   "deviceAuthorizationInstructions": "開啟 {{provider}} 授權頁面並確認設備碼。批准後，此視窗將自動完成帳號存取。",
   "deviceCode": "設備碼",

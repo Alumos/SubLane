@@ -9,21 +9,68 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/murongg/SubLane/internal/accounts"
 	sdkauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/auth"
 )
 
-// Public installed-app OAuth parameters match the pinned SDK's MIT-licensed provider adapters.
-// Web state/PKCE and durable storage remain owned by SubLane rather than the SDK's CLI login flow.
-const claudeClientID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
+// Public installed-app OAuth parameters aligned with official Claude Code CLI.
+// Web state/PKCE, per-account proxy/egress enforcement, and durable storage remain owned by SubLane.
+const (
+	claudeClientID      = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
+	claudeAuthorizeURL  = "https://claude.com/cai/oauth/authorize"
+	claudeRedirectURI   = "https://platform.claude.com/oauth/code/callback"
+	claudeDefaultScopes = "user:profile user:inference user:sessions:claude_code user:mcp_servers user:file_upload"
+)
+
+func normalizeClaudeScope(raw string) string {
+	parts := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || unicode.IsSpace(r) || unicode.IsControl(r)
+	})
+	normalized := strings.Join(parts, " ")
+	if len(normalized) > 1024 {
+		return ""
+	}
+	return normalized
+}
+
+func claudeRefreshScope(old accounts.Credential) string {
+	if raw, ok := old.Metadata["scope"]; ok {
+		var saved string
+		if json.Unmarshal(raw, &saved) == nil {
+			if normalized := normalizeClaudeScope(saved); normalized != "" {
+				return normalized
+			}
+		}
+	}
+	return claudeDefaultScopes
+}
+
+func claudePlanFromOrg(planDisplayName, orgType string) string {
+	if trimmed := strings.TrimSpace(planDisplayName); trimmed != "" {
+		return trimmed
+	}
+	switch strings.ToLower(strings.TrimSpace(orgType)) {
+	case "claude_max":
+		return "max"
+	case "claude_pro":
+		return "pro"
+	case "claude_enterprise":
+		return "enterprise"
+	case "claude_team":
+		return "team"
+	default:
+		return strings.TrimSpace(orgType)
+	}
+}
 
 func RedirectURI(provider string) string {
 	switch provider {
 	case "google-ultra":
 		return "http://127.0.0.1:8787/oauth2callback"
 	case "claude":
-		return "http://localhost:54545/callback"
+		return claudeRedirectURI
 	case "antigravity":
 		return sdkauth.AntigravityDefaultCallbackURI()
 	default:
@@ -38,11 +85,11 @@ func (c *Client) AuthorizationURLFor(provider, state, challenge string) (string,
 		return "", ErrInput
 	}
 	values := url.Values{"state": {state}, "redirect_uri": {RedirectURI(provider)}, "response_type": {"code"}}
-	endpoint := "https://claude.ai/oauth/authorize"
+	endpoint := claudeAuthorizeURL
 	if provider == "claude" {
 		values.Set("client_id", claudeClientID)
 		values.Set("code", "true")
-		values.Set("scope", "user:profile user:inference user:sessions:claude_code user:mcp_servers user:file_upload")
+		values.Set("scope", claudeDefaultScopes)
 		values.Set("code_challenge", challenge)
 		values.Set("code_challenge_method", "S256")
 	} else {
@@ -75,7 +122,11 @@ func (c *Client) providerTokens(ctx context.Context, provider, code, state, veri
 	if provider == "antigravity" {
 		return c.antigravityTokens(ctx, code, verifier, old)
 	}
-	ctx, cancel := context.WithTimeout(WithProxyURL(ctx, old.ProxyURL), 30*time.Second)
+	baseCtx := WithProxyURL(ctx, old.ProxyURL)
+	if provider == "claude" {
+		baseCtx = WithTLSFingerprint(baseCtx)
+	}
+	ctx, cancel := context.WithTimeout(baseCtx, 30*time.Second)
 	defer cancel()
 	endpoint := "https://platform.claude.com/v1/oauth/token"
 	contentType := "application/json"
@@ -97,7 +148,12 @@ func (c *Client) providerTokens(ctx context.Context, provider, code, state, veri
 				State       string `json:"state"`
 			}{"authorization_code", code, RedirectURI(provider), claudeClientID, verifier, state})
 		} else {
-			raw, _ = json.Marshal(map[string]string{"grant_type": "refresh_token", "refresh_token": old.RefreshToken, "client_id": claudeClientID})
+			raw, _ = json.Marshal(struct {
+				GrantType    string `json:"grant_type"`
+				RefreshToken string `json:"refresh_token"`
+				ClientID     string `json:"client_id"`
+				Scope        string `json:"scope"`
+			}{"refresh_token", old.RefreshToken, claudeClientID, claudeRefreshScope(old)})
 		}
 
 	} else {
@@ -134,6 +190,7 @@ func (c *Client) providerTokens(ctx context.Context, provider, code, state, veri
 		AccessToken  string `json:"access_token"`
 		RefreshToken string `json:"refresh_token"`
 		ExpiresIn    int64  `json:"expires_in"`
+		Scope        string `json:"scope"`
 		Account      struct {
 			UUID  string `json:"uuid"`
 			Email string `json:"email_address"`
@@ -155,6 +212,11 @@ func (c *Client) providerTokens(ctx context.Context, provider, code, state, veri
 	}
 	if next.Metadata == nil {
 		next.Metadata = make(map[string]json.RawMessage)
+	}
+	if provider == "claude" {
+		if scope := normalizeClaudeScope(token.Scope); scope != "" {
+			next.Metadata["scope"], _ = json.Marshal(scope)
+		}
 	}
 	if token.Account.Email != "" {
 		next.Email = token.Account.Email
@@ -196,7 +258,9 @@ func (c *Client) providerTokens(ctx context.Context, provider, code, state, veri
 				Email string `json:"email_address"`
 			} `json:"account"`
 			Organization struct {
-				UUID string `json:"uuid"`
+				UUID             string `json:"uuid"`
+				OrganizationType string `json:"organization_type"`
+				PlanDisplayName  string `json:"plan_display_name"`
 			} `json:"organization"`
 		}
 		if json.Unmarshal(data, &profile) != nil {
@@ -205,6 +269,11 @@ func (c *Client) providerTokens(ctx context.Context, provider, code, state, veri
 		next.Email = profile.Email
 		if provider == "claude" {
 			next.Email = profile.Account.Email
+			if next.Plan == "" {
+				if plan := claudePlanFromOrg(profile.Organization.PlanDisplayName, profile.Organization.OrganizationType); plan != "" && len(plan) <= 64 {
+					next.Plan = plan
+				}
+			}
 			if profile.Account.UUID != "" {
 				next.Metadata["account_uuid"], _ = json.Marshal(profile.Account.UUID)
 			}

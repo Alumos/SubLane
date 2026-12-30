@@ -342,7 +342,12 @@ it.each([
     'http://127.0.0.1:8787/oauth2callback',
   ],
   ['codex', 'Codex', 'auth.openai.com', 'http://localhost:1455/auth/callback'],
-  ['claude', 'Claude', 'claude.ai', 'http://localhost:54545/callback'],
+  [
+    'claude',
+    'Claude',
+    'claude.com',
+    'https://platform.claude.com/oauth/code/callback',
+  ],
   [
     'antigravity',
     'Antigravity (Gemini)',

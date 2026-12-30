@@ -792,6 +792,7 @@
   "copyAuthorization": "وصلة ترخيص النسخ",
   "callbackURL": "Callback URL",
   "callbackHint": "بعد التوقيع على الصفحة المحلية قد لا تحمل نسخة عنوانها الكامل من حانة عنوان المصفوفة",
+  "callbackHintClaude": "بعد تسجيل الدخول، انسخ رمز التفويض (code#state) المعروض في صفحة Claude أو عنوان URL الكامل لإعادة التوجيه والصقه هنا.",
   "completeAuthorization": "الإذن الكامل",
   "deviceAuthorizationInstructions": "افتح الباب {{provider}} صفحة التصريح و الموافقة على رمز الجهاز هذه النافذة ستربط حسابك تلقائياً",
   "deviceCode": "شفرة النبلاء",

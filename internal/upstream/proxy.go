@@ -25,6 +25,17 @@ func WithProxyURL(ctx context.Context, address string) context.Context {
 
 type tlsFingerprintKey struct{}
 
+// WithTLSFingerprint opts an outbound HTTPS request into Claude Code's uTLS handshake.
+// Synthetic test transports and plain HTTP requests automatically ignore this flag.
+func WithTLSFingerprint(ctx context.Context) context.Context {
+	return context.WithValue(ctx, tlsFingerprintKey{}, true)
+}
+
+func hasTLSFingerprint(ctx context.Context) bool {
+	fingerprint, _ := ctx.Value(tlsFingerprintKey{}).(bool)
+	return fingerprint
+}
+
 // usesTLSFingerprint reports whether the account opted in to Claude Code's TLS handshake.
 func usesTLSFingerprint(credential accounts.Credential) bool {
 	return credential.Kind() == "claude" && credential.Identity.TLS

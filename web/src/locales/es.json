@@ -792,6 +792,7 @@
   "copyAuthorization": "Copiar enlace de autorización",
   "callbackURL": "URL de devolución de llamada",
   "callbackHint": "Después de iniciar sesión, es posible que la página localhost no se cargue. Copie su dirección completa de la barra de direcciones del navegador y péguela aquí.",
+  "callbackHintClaude": "Después de iniciar sesión, copie el código de autorización (code#state) que se muestra en la página de Claude, o su URL completa de devolución de llamada, y péguelo aquí.",
   "completeAuthorization": "Autorización completa",
   "deviceAuthorizationInstructions": "Abra la página de autorización {{provider}} y apruebe el código del dispositivo. Esta ventana conectará su cuenta automáticamente.",
   "deviceCode": "Código del dispositivo",

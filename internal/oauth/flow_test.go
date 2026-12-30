@@ -225,3 +225,82 @@ func TestProviderAuthorizationBindsCallbackSessionAndReauthorization(t *testing.
 		})
 	}
 }
+
+func TestClaudeManualCallbackCodeAndURLStrictStateValidation(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	db, err := storage.Open(ctx, filepath.Join(dir, "claude-oauth.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	identity, err := auth.New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := identity.Setup(ctx, "synthetic-admin", "synthetic-password", "Synthetic workspace"); err != nil {
+		t.Fatal(err)
+	}
+	cipher, err := vault.Open(filepath.Join(dir, "key"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := &subscriptionProvider{}
+	flow := New(accounts.New(db, cipher), provider)
+
+	started, err := flow.BeginProvider(ctx, "claude", "owner-1", "Claude manual", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if started.CallbackURL != "https://platform.claude.com/oauth/code/callback" {
+		t.Fatalf("unexpected callback URL: %q", started.CallbackURL)
+	}
+
+	// Reject bare code (missing #state), wrong state, legacy localhost callback, HTTP downgrade, and foreign hosts.
+	invalidInputs := []string{
+		"bare-code-without-state",
+		"code-only#",
+		"#only-state",
+		"code-1#wrong-state",
+		"code with space#" + started.State,
+		"http://localhost:54545/callback?code=c&state=" + started.State,
+		"http://platform.claude.com/oauth/code/callback?code=c&state=" + started.State,
+		"https://evil.example.test/oauth/code/callback?code=c&state=" + started.State,
+		"https://platform.claude.com/oauth/code/callback?code=c&state=" + started.State + "#extra",
+	}
+	for _, bad := range invalidInputs {
+		if _, err := flow.Finish(ctx, "owner-1", started.State, bad); !errors.Is(err, ErrCallback) {
+			t.Fatalf("expected ErrCallback for %q, got %v", bad, err)
+		}
+	}
+	if provider.exchanges != 0 {
+		t.Fatalf("invalid callbacks triggered %d exchanges", provider.exchanges)
+	}
+
+	// Accept official "code#state" format (with whitespace trimming).
+	acc, err := flow.Finish(ctx, "owner-1", started.State, "  claude-auth-code#"+started.State+"  ")
+	if err != nil || acc.Provider != "claude" {
+		t.Fatalf("expected code#state to succeed, got %+v err=%v", acc, err)
+	}
+	if provider.exchanges != 1 {
+		t.Fatalf("expected 1 exchange, got %d", provider.exchanges)
+	}
+
+	// Also verify error=access_denied on HTTPS callback returns ErrDenied.
+	deniedStart, err := flow.BeginProvider(ctx, "claude", "owner-1", "Claude denied", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := flow.Finish(ctx, "owner-1", deniedStart.State, "https://platform.claude.com/oauth/code/callback?error=access_denied&state="+deniedStart.State); !errors.Is(err, ErrDenied) {
+		t.Fatalf("expected ErrDenied, got %v", err)
+	}
+
+	// Non-Claude providers must still reject bare code#state format.
+	codexStart, err := flow.BeginProvider(ctx, "codex", "owner-1", "Codex strict", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := flow.Finish(ctx, "owner-1", codexStart.State, "some-code#"+codexStart.State); !errors.Is(err, ErrCallback) {
+		t.Fatalf("expected codex to reject code#state, got %v", err)
+	}
+}

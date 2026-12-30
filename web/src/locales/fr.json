@@ -792,6 +792,7 @@
   "copyAuthorization": "Copier le lien d'autorisation",
   "callbackURL": "URL de rappel",
   "callbackHint": "Après la connexion, la page localhost ne peut pas charger. Copiez son adresse complète depuis la barre d'adresse du navigateur et collez-la ici.",
+  "callbackHintClaude": "Après la connexion, copiez le code d'autorisation (code#state) affiché sur la page Claude, ou son URL complète de rappel, et collez-le ici.",
   "completeAuthorization": "Autorisation complète",
   "deviceAuthorizationInstructions": "Ouvrir la {{provider}} page d'autorisation et approuver le code de l'appareil. Cette fenêtre connectera automatiquement votre compte.",
   "deviceCode": "Code du périphérique",

@@ -1226,6 +1226,8 @@ export const en = {
   callbackURL: 'Callback URL',
   callbackHint:
     'After signing in, the localhost page may not load. Copy its complete address from the browser address bar and paste it here.',
+  callbackHintClaude:
+    'After signing in, copy the authorization code (code#state) shown on the Claude callback page, or its complete callback URL, and paste it here.',
   completeAuthorization: 'Complete authorization',
   deviceAuthorizationInstructions:
     'Open the {{provider}} authorization page and approve the device code. This window will connect your account automatically.',
@@ -1277,7 +1279,7 @@ export const en = {
   oauthStateInvalid:
     'This authorization expired or was already used. Start a new authorization.',
   oauthCallbackInvalid:
-    'Paste the full localhost callback URL from this authorization attempt.',
+    'Paste the authorization code (code#state) or full callback URL from this authorization attempt.',
   oauthAccessDenied:
     'Authorization was declined. Start again when you are ready.',
   accountBusy: 'The gateway is busy. Wait a moment and try again.',

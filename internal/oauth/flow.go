@@ -7,8 +7,10 @@ import (
 	"encoding/base64"
 	"errors"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/murongg/SubLane/internal/accounts"
 	"github.com/murongg/SubLane/internal/upstream"
@@ -252,6 +254,38 @@ func callbackCodeFor(provider, callback, state string) (string, error) {
 		return "", ErrCallback
 	}
 	target, _ := url.Parse(upstream.RedirectURI(provider))
+	trimmed := strings.TrimSpace(callback)
+	if provider == "claude" {
+		// Claude's official manual callback page displays "code#state" directly; also accept the
+		// full HTTPS callback URL, always requiring an exact state match to preserve CSRF binding.
+		if !strings.Contains(trimmed, "://") {
+			code, fragment, ok := strings.Cut(trimmed, "#")
+			if !ok || code == "" || fragment != state {
+				return "", ErrCallback
+			}
+			if strings.IndexFunc(code, func(r rune) bool {
+				return unicode.IsSpace(r) || unicode.IsControl(r) || r == '?' || r == '&' || r == '#'
+			}) >= 0 {
+				return "", ErrCallback
+			}
+			return code, nil
+		}
+		parsed, err := url.Parse(trimmed)
+		if err != nil || parsed.Scheme != target.Scheme || parsed.Host != target.Host || parsed.Path != target.Path || parsed.User != nil || parsed.Fragment != "" {
+			return "", ErrCallback
+		}
+		query, err := url.ParseQuery(parsed.RawQuery)
+		if err != nil || len(query["state"]) != 1 || query.Get("state") != state {
+			return "", ErrCallback
+		}
+		if query.Get("error") != "" {
+			return "", ErrDenied
+		}
+		if len(query["code"]) != 1 || query.Get("code") == "" {
+			return "", ErrCallback
+		}
+		return query.Get("code"), nil
+	}
 	parsed, err := url.Parse(callback)
 	if err != nil || parsed.Scheme != "http" || parsed.Host != target.Host || parsed.Path != target.Path || parsed.User != nil || parsed.Fragment != "" {
 		return "", ErrCallback
