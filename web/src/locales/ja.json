@@ -792,6 +792,7 @@
   "copyAuthorization": "認証リンクをコピーする",
   "callbackURL": "コールバック URL",
   "callbackHint": "サインイン後、localhost ページが読み込まれない場合があります。ブラウザのアドレス バーから完全なアドレスをコピーし、ここに貼り付けます。",
+  "callbackHintClaude": "サインイン後、Claude コールバック ページに表示される認証コード（code#state）または完全なコールバック URL をコピーしてここに貼り付けてください。",
   "completeAuthorization": "完全な承認",
   "deviceAuthorizationInstructions": "{{provider}} 認証ページを開き、デバイス コードを承認します。このウィンドウにより、アカウントが自動的に接続されます。",
   "deviceCode": "デバイスコード",

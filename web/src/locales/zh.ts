@@ -1119,6 +1119,8 @@ export const zh: Record<keyof typeof en, string> = {
   callbackURL: '回调地址',
   callbackHint:
     '登录后，localhost 页面可能无法打开。请复制浏览器地址栏中的完整地址，粘贴到这里。',
+  callbackHintClaude:
+    '登录后，请复制 Claude 回调页显示的授权码（code#state）或完整回调地址，粘贴到这里。',
   completeAuthorization: '完成授权',
   deviceAuthorizationInstructions:
     '打开 {{provider}} 授权页面并确认设备码。批准后，此窗口将自动完成账号接入。',
@@ -1164,7 +1166,8 @@ export const zh: Record<keyof typeof en, string> = {
   accountReauthorizeHint: '此账号需要更新凭据。',
   accountRefreshFailed: '无法刷新账号凭据，请检查网络或重新授权。',
   oauthStateInvalid: '授权已过期或已使用，请重新开始授权。',
-  oauthCallbackInvalid: '请粘贴本次授权对应的完整 localhost 回调地址。',
+  oauthCallbackInvalid:
+    '请粘贴本次授权对应的授权码（code#state）或完整回调地址。',
   oauthAccessDenied: '授权已取消，可准备好后重新开始。',
   accountBusy: '网关正忙，请稍后重试。',
   accountUpstreamUnavailable: '无法连接服务商，请检查网络后重试。',
