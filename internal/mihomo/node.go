@@ -92,6 +92,7 @@ func IsNodeURI(raw string) bool {
 		"shadowquic://",
 		"masque://",
 		"jls://",
+		"xwan://",
 	} {
 		if strings.HasPrefix(s, prefix) {
 			return true
@@ -143,6 +144,8 @@ func ParseSingle(raw string) (ParsedNode, error) {
 		return parseShadowsocks(trimmed)
 	case strings.HasPrefix(lower, "hy2://"), strings.HasPrefix(lower, "hysteria2://"):
 		return parseHysteria2(trimmed)
+	case strings.HasPrefix(lower, "xwan://"):
+		return parseHysteria2Like(trimmed, "xwan")
 	case strings.HasPrefix(lower, "tuic://"):
 		return parseTUIC(trimmed)
 	case strings.HasPrefix(lower, "anytls://"):
@@ -235,6 +238,8 @@ var supportedMihomoTypes = map[string]bool{
 	"gost-relay":  true,
 	"restls":      true,
 	"shadowtls":   true,
+	"xwan":        true,
+	"naive":       true,
 }
 
 func nodeFromMap(m map[string]any) (ParsedNode, error) {
@@ -744,6 +749,10 @@ func parseShadowsocks(raw string) (ParsedNode, error) {
 }
 
 func parseHysteria2(raw string) (ParsedNode, error) {
+	return parseHysteria2Like(raw, "hysteria2")
+}
+
+func parseHysteria2Like(raw, proto string) (ParsedNode, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.User == nil {
 		return ParsedNode{}, ErrInvalidNode
@@ -761,7 +770,7 @@ func parseHysteria2(raw string) (ParsedNode, error) {
 	}
 	q := u.Query()
 	cfg := map[string]any{
-		"type":     "hysteria2",
+		"type":     proto,
 		"server":   host,
 		"port":     port,
 		"password": password,
@@ -778,6 +787,12 @@ func parseHysteria2(raw string) (ParsedNode, error) {
 	if pin := strings.TrimSpace(q.Get("pinSHA256")); pin != "" {
 		cfg["fingerprint"] = pin
 	}
+	if up := strings.TrimSpace(q.Get("up")); up != "" {
+		cfg["up"] = up
+	}
+	if down := strings.TrimSpace(q.Get("down")); down != "" {
+		cfg["down"] = down
+	}
 	if parseBoolQuery(q, "insecure", "allowInsecure") {
 		cfg["skip-cert-verify"] = true
 	}
@@ -786,7 +801,7 @@ func parseHysteria2(raw string) (ParsedNode, error) {
 	}
 	return ParsedNode{
 		Name:     strings.TrimSpace(u.Fragment),
-		Protocol: "hysteria2",
+		Protocol: proto,
 		Server:   host,
 		Port:     port,
 		Config:   cfg,

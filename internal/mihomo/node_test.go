@@ -56,6 +56,11 @@ func TestParseShareURIsAndEncodeRoundTrip(t *testing.T) {
 			uri:      "anytls://secret@anytls.example.com:443?sni=anytls.example.com&fp=chrome#JP-AnyTLS",
 			wantType: "anytls", wantHost: "anytls.example.com", wantPort: 443, wantName: "JP-AnyTLS",
 		},
+		{
+			name:     "xwan",
+			uri:      "xwan://my-auth@xwan.example.com:443?sni=xwan.example.com&obfs=salamander&obfs-password=obfspw&up=100+Mbps&down=200+Mbps#US-Xwan",
+			wantType: "xwan", wantHost: "xwan.example.com", wantPort: 443, wantName: "US-Xwan",
+		},
 	}
 
 	for _, tc := range cases {
@@ -99,13 +104,45 @@ proxies:
     server: sudoku.example.com
     port: 8443
     key: test-key
+  - name: US-Miu-V3
+    type: miu
+    server: miu.example.com
+    port: 443
+    psk: secret-miu-psk
+    raw-mode: both
+    sni: www.apple.com
+    client-fingerprint: chrome
+    reality-opts:
+      public-key: pubkey-demo
+      short-id: abcd
+    udp: true
+  - name: SG-Xwan
+    type: xwan
+    server: xwan.example.com
+    port: 443
+    password: secret-xwan-password
+    sni: xwan.example.com
+  - name: JP-Naive
+    type: naive
+    server: naive.example.com
+    port: 443
+    username: alice
+    password: secret-naive-password
+    protocol: https
 `
 	nodes, err := ParseYAMLNodes(yamlText)
-	if err != nil || len(nodes) != 2 {
-		t.Fatalf("expected 2 YAML nodes, got %d err=%v", len(nodes), err)
+	if err != nil || len(nodes) != 5 {
+		t.Fatalf("expected 5 YAML nodes, got %d err=%v", len(nodes), err)
 	}
-	if nodes[0].Protocol != "mieru" || nodes[0].Name != "US-Mieru" || nodes[1].Protocol != "sudoku" || nodes[1].Name != "JP-Sudoku" {
+	if nodes[0].Protocol != "mieru" || nodes[0].Name != "US-Mieru" ||
+		nodes[1].Protocol != "sudoku" || nodes[1].Name != "JP-Sudoku" ||
+		nodes[2].Protocol != "miu" || nodes[2].Name != "US-Miu-V3" ||
+		nodes[3].Protocol != "xwan" || nodes[3].Name != "SG-Xwan" ||
+		nodes[4].Protocol != "naive" || nodes[4].Name != "JP-Naive" {
 		t.Fatalf("unexpected YAML nodes: %+v", nodes)
+	}
+	if nodes[2].Config["psk"] != "secret-miu-psk" || nodes[2].Config["raw-mode"] != "both" {
+		t.Fatalf("Miu v3 fields were not preserved: %+v", nodes[2].Config)
 	}
 }
 

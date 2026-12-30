@@ -48,6 +48,8 @@ docker run --detach --name "$name" --network none \
   --mount "type=volume,source=$volume,target=/data" "$image" >/dev/null
 wait_healthy
 [[ $(docker exec "$name" sublane --version) == "$version" ]]
+meowx_version=$(docker exec "$name" meowx-core -v)
+[[ $meowx_version == "Mihomo Meta meowx-"* ]]
 [[ $(docker exec "$name" id -u) != 0 ]]
 read_state | jq -e '.initialized == false' >/dev/null
 docker exec "$name" wget -q -T 5 -O - \
