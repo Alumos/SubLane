@@ -6,91 +6,123 @@
 </h1>
 
 <p align="center">
-  A lightweight, multi-workspace subscription gateway. Codex first.
+  <strong>Alumos/SubLane</strong> · A self-hosted AI gateway for subscriptions, API channels, and team usage
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-171717?style=flat-square&amp;labelColor=555555" alt="License: AGPL-3.0-only" height="20"></a>
-  <a href="go.mod"><img src="https://img.shields.io/badge/Go-1.26.10%2B-171717?style=flat-square&amp;logo=go&amp;logoColor=white&amp;labelColor=555555" alt="Go 1.26.10+" height="20"></a>
-  <a href="web/package.json"><img src="https://img.shields.io/badge/React-19-171717?style=flat-square&amp;logo=react&amp;logoColor=white&amp;labelColor=555555" alt="React 19" height="20"></a>
-  <a href="internal/storage/storage.go"><img src="https://img.shields.io/badge/SQLite-embedded-171717?style=flat-square&amp;logo=sqlite&amp;logoColor=white&amp;labelColor=555555" alt="SQLite embedded" height="20"></a>
-  <a href="https://sublane.dev/docs/roadmap"><img src="https://img.shields.io/badge/stage-internal%20testing-92400E?style=flat-square&amp;labelColor=555555" alt="Stage: internal testing" height="20"></a>
+  <a href="README.zh-CN.md">简体中文</a> · <a href="#quick-start">Quick start</a> · <a href="https://github.com/Alumos/SubLane/releases/latest">Latest release</a> · <a href="#screenshots">Screenshots</a>
 </p>
 
-<p align="center">
-  <a href="README.zh-CN.md">简体中文</a> · <a href="https://demo.sublane.dev/">Live demo</a> · <a href="https://github.com/murongg/SubLane">Repository</a> · <a href="brand/README.md">Brand materials</a>
-</p>
+SubLane brings Codex, Claude, and other subscriptions together with metered API channels behind one gateway. Administrators isolate teams in workspaces and use resource groups to set model access, routing rules, and budgets. SubLane encrypts upstream credentials so members only need the gateway URL and a personal API key.
 
-SubLane brings AI subscriptions into one gateway with isolated workspaces for different teams. It runs as a single Go service with SQLite and a built-in web dashboard.
+This is an independently maintained fork of [murongg/SubLane](https://github.com/murongg/SubLane). For example, `v0.22.0-revised.3` is the third revision of this fork based on upstream `v0.22.0`.
 
-## Features
+## What this fork adds
 
-- **API channels:** Connect official OpenAI or third-party Chat Completions-compatible services with an API key and base URL, including encrypted keys, model discovery, connection checks, key rotation, existing pools, and usage accounting.
-- **Subscription accounts:** Connect Codex, Claude, Antigravity and Grok Build through browser OAuth or credential JSON import, with encrypted credentials, connection checks, model discovery and quota snapshots. Grok uses device-code authorization; quota snapshots cover Codex, Claude usage windows, Antigravity per-model allowance and Grok subscription periods.
-- **Client APIs:** OpenAI Responses, Chat Completions and Responses compaction, plus [Claude Messages and Gemini generation formats](https://sublane.dev/docs/protocols). Requests use HTTP/SSE, with WebSocket support for Responses. Client formats are independent of the selected subscription provider.
-- **Workspaces and members:** Isolated accounts, pools, keys, usage and audit records; workspace roles, invitation registration and direct member access grants.
-- **Account pools:** Model allowlists, model-aware account selection, conversation affinity, concurrency controls, cooldown recovery and Codex/Claude quota-aware routing and model-specific Antigravity quota admission.
-- **Network proxies:** Fixed outbound proxy per account, bulk proxy import and manual exit checks.
-- **Personal API keys:** Pool or allowance binding, expiry, pause and revocation controls, owner-only key copying and CC Switch import.
-- **Usage controls:** Per-member request rate and concurrency limits, plus optional token or internal USD allowances, including percentage shares across multiple time-window budgets.
-- **Content rules:** Optional workspace terms and regular expressions, with observe/block modes, encrypted matching content and checks before model dispatch across HTTP and WebSocket.
-- **Operations:** Personal and workspace usage charts, activity heatmaps, request diagnostics, management audit logs, backup creation, verification and restore, and Codex client version settings.
-- **Dashboard:** Embedded web interface in 11 languages, including English, Simplified Chinese, Traditional Chinese, Japanese, Korean, Spanish, French, German, Portuguese, Russian, and Arabic, with light and dark themes.
+| Task | What you can do |
+| --- | --- |
+| Migrate accounts | Preview and select accounts from Codex `auth.json`, CLIProxyAPI (CPA) JSON files, or Sub2API exports. SubLane can use a valid `refresh_token` through the selected proxy to obtain a missing `access_token`. Review results for each entry. |
+| Continue a conversation | Let a resource group switch accounts within the same provider. Optional session stickiness helps requests without an explicit session ID and subagents reuse a previous account. |
+| Manage client fingerprints | Learn, edit, or reset fingerprints per Codex or Claude account. Configure Codex device and session IDs, or enable the Claude Code TLS fingerprint and specify allowed exit regions for Claude. |
+| Connect Claude | Paste `code#state` or the full OAuth callback URL. View reset card counts, status, and expiry in SubLane and redeem cards manually on Claude’s usage page. |
+| Troubleshoot proxy routing | Import node links or Clash/mihomo YAML. Check Claude and ChatGPT exit IPs, regions, and latency separately. Request an IP reputation report or export routing rules for both services. |
+| Generate and edit images with Codex | Allow specific `gpt-image-*` models in a group and price image input and output separately. Both endpoints accept JSON. Edits also support multipart file uploads. |
+| Review usage and costs | Break down usage by API key and account. See lifetime requests, tokens, and estimated USD cost per key even without an allowance. Sync the price catalog on demand and let allowances pick up prices for new models. |
+| Maintain workspaces | Rename workspaces and, as the owner, delete a non-default workspace. Rename an API channel or rotate its key in place while keeping its group assignments and request history. |
 
-## Live demo
+## Quick start
 
-Open the [online demo](https://demo.sublane.dev/) and choose **Explore demo** on the login page. Browse sample accounts, pools and usage in read-only mode; live API calls are disabled.
+### Install
+
+You’ll need Bash, curl, jq, `sha256sum` or `shasum`, and either `ss` or `lsof` for the port check. Run the release installer and choose Docker Compose or a Linux binary. Binary installs require a working systemd user manager.
+
+```sh
+curl -fsSL https://github.com/Alumos/SubLane/releases/latest/download/install.sh | bash
+```
+
+The installer defaults to `./sublane` and <http://127.0.0.1:8080>. Docker Compose uses `ghcr.io/alumos/sublane` and a named volume mounted at `/data`.
+
+### Make your first request
+
+1. Open the URL printed by the installer, create the administrator account, and name your first workspace.
+2. Authorize or import an account under **Subscription accounts**, or enter an upstream URL and API key under **API channels**. Verify the connection and check the model catalog.
+3. Under **Resource groups**, create an enabled group and add the verified resource. To share it with regular members, grant them access under **Members**.
+4. Under **API keys**, create a personal key for the group. Use its configuration guide to connect a client, or import the settings into CC Switch.
+
+Set `SUBLANE_KEY` in your shell to your personal gateway key, then list the models available to that key.
+
+```sh
+curl -fsS http://127.0.0.1:8080/v1/models \
+  -H "Authorization: Bearer $SUBLANE_KEY"
+```
+
+In your client, select a text model from the list and send a message. Open **Your requests** to check the result, time to first output, and routing decision.
+
+## How a resource group selects an account
+
+Suppose a group contains two Codex subscriptions and a metered API channel. With the dashboard defaults, a portable conversation can move to the other eligible Codex account when the first runs out of quota. If both subscriptions are unavailable, the gateway returns an error. To let new requests use the paid channel, enable API fallback or choose **API channels first**.
+
+| Setting | New group default | When it applies |
+| --- | --- | --- |
+| Switch accounts when one becomes unavailable | On | For portable Responses and Claude Messages conversations, try another eligible account from the same provider in the group if the original runs out of quota, enters a cooldown of at least five minutes, needs reauthorization, is disabled, or leaves the group. |
+| Session stickiness | Off | Requests without an explicit session ID can use client metadata or the first message to prefer a previous account. Subagents can prefer their parent’s account. |
+| Allow API fallback when subscriptions are unavailable | Off | Applies to mixed groups that prefer subscriptions. API-only groups use their selected channels directly. |
+
+On a switch, the gateway keeps visible messages and tool calls and filters out the previous account’s encrypted reasoning state. Requests that reference provider-held state such as `previous_response_id` still require the original account. Short cooldowns and full concurrency slots also preserve the binding.
+
+## Providers, client APIs, and usage
+
+**Subscriptions** include Codex, Claude, Antigravity, Grok Build, GitHub Copilot, and Google AI Ultra. To enable Google AI Ultra, set `SUBLANE_GOOGLE_ULTRA_CLIENT_ID`, `SUBLANE_GOOGLE_ULTRA_CLIENT_SECRET`, and `SUBLANE_GOOGLE_ULTRA_CLIENT_VERSION` together.
+
+**API channels** support OpenAI Chat Completions, Responses, Anthropic Messages, and Gemini upstream protocols through platform presets or a custom base URL. OpenCode Go channels on the official endpoint also show five-hour, weekly, and monthly usage windows and reset times.
+
+| Client API | Paths | Details |
+| --- | --- | --- |
+| OpenAI | `/v1/responses`, `/v1/chat/completions` | HTTP and SSE, plus WebSocket for Responses. |
+| Responses compaction | `/v1/responses/compact` | Codex subscriptions only. |
+| OpenAI Images | `/v1/images/generations`, `/v1/images/edits` | Codex subscriptions only. Returns complete images. |
+| Anthropic | `/v1/messages`, `/v1/messages/count_tokens` | Accepts the personal key in `x-api-key`. |
+| Gemini | `/v1beta/models/{model}:generateContent`, `/v1beta/models/{model}:streamGenerateContent` | Accepts the personal key in `x-goog-api-key`. |
+
+**Equivalent spend** estimates USD cost using current catalog prices. Syncing prices can change estimates for past usage. When a key flags unpriced models, the total covers only priced usage. Refer to the provider’s bill for actual charges. Administrators can separately set per-member request rates, concurrency limits, and token or USD allowances.
+
+## Deployment and upgrades
+
+Linux amd64 and arm64 images bundle meowx-core. It starts on demand for nodes such as VLESS, VMess, Trojan, Hysteria2, Miu v3, XWAN, and Naive. For standalone installations, set `SUBLANE_MIHOMO_BIN` to the core executable’s path. HTTP, HTTPS, SOCKS5, and SOCKS5H proxies work directly.
+
+The installer and dashboard both check [Alumos/SubLane releases](https://github.com/Alumos/SubLane/releases) for updates. Export and verify a backup first. If you used the installer with the default directory, run this command from the parent of `sublane`.
+
+```sh
+curl -fsSL https://github.com/Alumos/SubLane/releases/latest/download/install.sh | bash -s -- --update --dir ./sublane
+```
+
+On supported Linux hosts, add `--enable-updates` during installation or upgrade to enable **System settings → Software updates** through a separate systemd user service.
 
 ## Screenshots
 
-Captured from the read-only demo with sample data. Click a preview to view the full image.
+These previews use sample data from the read-only demo. Select an image to view it at full size.
 
 | Workspace overview | Subscription accounts | Team usage |
 | --- | --- | --- |
 | [<img src="docs/assets/screenshots/overview-en-light.png" alt="Workspace overview with request statistics, usage trends and an activity heatmap" width="220">](docs/assets/screenshots/overview-en-light.png) | [<img src="docs/assets/screenshots/accounts-en-light.png" alt="Subscription accounts with quota snapshots, verification status and concurrency" width="220">](docs/assets/screenshots/accounts-en-light.png) | [<img src="docs/assets/screenshots/usage-en-light.png" alt="Team usage with request statistics, token totals and an activity heatmap" width="220">](docs/assets/screenshots/usage-en-light.png) |
 
-## Quick start
+## Local development
 
-Run the guided installer with curl and a checksum utility. Choose Docker Compose or the published Linux binary, then choose no proxy, Caddy, or Nginx:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/murongg/SubLane/main/scripts/install.sh | bash
-```
-
-Docker mode requires Docker Compose; binary mode requires Linux and a working systemd user manager. In a non-interactive shell, the installer retains the previous Docker-without-proxy default. Without a public domain, generated proxy configurations listen on local HTTP only. Open the URL printed by the installer, create the administrator, and name your first workspace in the guided setup. Connect a subscription, add it to an account pool, then create a personal key. Follow [First request](https://sublane.dev/docs/quickstart) to complete the connection; additional workspaces and usage limits can wait until you need them.
-
-The script installs the latest stable release, or the newest prerelease if no stable release exists, in `./sublane`. Docker mode uses a named volume; binary mode uses a private data directory and systemd user service. For an existing script-managed installation, it offers an update in interactive mode; pass `--update --dir ./sublane` to update explicitly while preserving settings and data. Export and verify a backup before updating. For options, generated proxy files, HTTPS and upgrades, see the [deployment guide](https://sublane.dev/docs/deployment).
-
-Add `--enable-updates` on a supported Linux installation to enable **System settings → Software updates** through a separate host worker. See [web updates](https://sublane.dev/docs/deployment#web-updates) for prerequisites and one-time setup.
-
-## Development
-
-Requires Go 1.26.10+, Node.js 24 and pnpm 9.12.2.
+The Go service embeds the React dashboard and stores data in SQLite. For development, use Go 1.26.10+, Node.js 24, and pnpm 9.12.2.
 
 ```sh
-git clone https://github.com/murongg/SubLane.git
+git clone https://github.com/Alumos/SubLane.git
 cd SubLane
 make setup
 make dev
 ```
 
-Open http://127.0.0.1:5173. Air rebuilds and restarts the backend when Go code changes; Vite handles frontend HMR. Air runs at a pinned version without a global installation. Run `make check` to test and build the project.
+Open <http://127.0.0.1:5173>. To browse sample data, start with `SUBLANE_DEMO=true make dev` and select **Explore demo** on the login page. Run `make check` for checks, tests, and a production build.
 
-## Documentation
+## Resources
 
-To preview the interface with sample data, run `SUBLANE_DEMO=true make dev`, then choose **Explore demo** on the login page. This starts a disposable, read-only server demo; see [demo mode](https://sublane.dev/docs/deployment#demo-mode) for binary and Compose usage.
+- [Fork releases](https://github.com/Alumos/SubLane/releases) · [Installer](scripts/install.sh) · [Docker Compose](docker.compose.yaml)
+- Upstream guides · [Backup and restore](https://sublane.dev/docs/backup) · [Client protocols](https://sublane.dev/docs/protocols) · [Resource allowances](https://sublane.dev/docs/allocations) · [Architecture](https://sublane.dev/docs/architecture)
+- [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Brand materials](brand/README.md)
 
-Follow the [step-by-step tutorial](https://sublane.dev/docs/guide/installation). Guides are maintained in the [documentation repository](https://github.com/murongg/sublane-website).
-
-- [Deployment](https://sublane.dev/docs/deployment) · [Backup and restore](https://sublane.dev/docs/backup)
-- [Providers](https://sublane.dev/docs/providers) · [Codex subscriptions](https://sublane.dev/docs/codex) · [Client protocols](https://sublane.dev/docs/protocols) · [Network proxies](https://sublane.dev/docs/proxies)
-- [Workspaces](https://sublane.dev/docs/workspaces) · [Members](https://sublane.dev/docs/members) · [API keys](https://sublane.dev/docs/api-keys) · [Account pools](https://sublane.dev/docs/groups)
-- [Model catalogs](https://sublane.dev/docs/models) · [Resource allowances](https://sublane.dev/docs/allocations) · [Team controls](https://sublane.dev/docs/team-controls)
-- [Usage](https://sublane.dev/docs/usage) · [Request diagnostics](https://sublane.dev/docs/pool-runtime) · [Management audit](https://sublane.dev/docs/audit) · [System settings](https://sublane.dev/docs/settings)
-- [Development](https://sublane.dev/docs/development) · [Architecture](https://sublane.dev/docs/architecture)
-- [Releases](https://sublane.dev/docs/releases) · [Changelog](CHANGELOG.md)
-- [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
-
-## License
-
-[AGPL-3.0-only](LICENSE). See [third-party notices](THIRD_PARTY_NOTICES.md) for dependencies and adapted components.
+SubLane is licensed under [AGPL-3.0-only](LICENSE). See [third-party notices](THIRD_PARTY_NOTICES.md) for dependencies and adapted components.
