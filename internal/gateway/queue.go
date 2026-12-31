@@ -118,7 +118,7 @@ func (s *Service) leaseAccount(ctx context.Context, entry *observation, session,
 	if err := admissionCtx.Err(); err != nil {
 		return id, digest, err
 	}
-	modelState, err := s.modelLease(admissionCtx, id, model)
+	modelState, err := s.modelLease(admissionCtx, s.queries, id, model)
 	if err != nil {
 		return id, digest, err
 	}
@@ -138,19 +138,25 @@ func (s *Service) leaseAccount(ctx context.Context, entry *observation, session,
 		}
 		entry.allocationTracked = true
 	}
+	s.activateLease(entry, id, modelState)
+	return id, digest, nil
+}
+
+// Caller holds the admission lock and has committed any allowance reservation.
+func (s *Service) activateLease(entry *observation, id string, modelState *modelRuntime) {
+	entry.record.AccountID = id
+	entry.modelState = modelState
 	state := s.health[id]
 	state.InFlight++
 	if modelState != nil {
 		modelState.inFlight++
 		s.modelHealth[modelState.key] = modelState
-		entry.modelState = modelState
 	}
 	// Arrival can precede a failure while queued; only an admitted request may count as its recovery.
 	s.sequence++
 	entry.sequence = s.sequence
 	entry.revision = state.revision
 	entry.leased = true
-	return id, digest, nil
 }
 
 func (s *Service) recheckWaitingMember(ctx context.Context, entry *observation) error {

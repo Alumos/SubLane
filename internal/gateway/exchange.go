@@ -32,6 +32,21 @@ func (b *exchangeBody) Read(p []byte) (int, error) { return b.x.raw.Read(p) }
 func (b *exchangeBody) Close() error               { return b.x.close() }
 func trackExchange(stream *upstream.Stream, entry *observation, upstreamCtx context.Context, releaseUpstream func()) *Exchange {
 	x := &Exchange{Stream: stream, entry: entry, raw: stream.Body, releaseUpstream: releaseUpstream, outcome: "canceled", code: "client_disconnected"}
+	x.observeResponse()
+	stream.Body = &exchangeBody{x: x}
+	// A detached Codex stream remains readable until its bounded upstream context ends.
+	closeCtx := entry.ctx
+	if releaseUpstream != nil {
+		closeCtx = upstreamCtx
+	}
+	// Install the callback under the same mutex it acquires; canceled contexts may run it immediately.
+	x.mu.Lock()
+	x.stop = context.AfterFunc(closeCtx, func() { x.close() })
+	x.mu.Unlock()
+	return x
+}
+func (x *Exchange) observeResponse() {
+	stream, entry := x.Stream, x.entry
 	status := int64(stream.StatusCode)
 	entry.record.UpstreamStatus = &status
 	if entry.record.Provider == "codex" && status >= 200 && status < 300 {
@@ -85,18 +100,8 @@ func trackExchange(stream *upstream.Stream, entry *observation, upstreamCtx cont
 			}
 		}
 	}
-	stream.Body = &exchangeBody{x: x}
-	// A detached Codex stream remains readable until its bounded upstream context ends.
-	closeCtx := entry.ctx
-	if releaseUpstream != nil {
-		closeCtx = upstreamCtx
-	}
-	// Install the callback under the same mutex it acquires; canceled contexts may run it immediately.
-	x.mu.Lock()
-	x.stop = context.AfterFunc(closeCtx, func() { x.close() })
-	x.mu.Unlock()
-	return x
 }
+
 func (x *Exchange) close() error {
 	var err error
 	x.closeOnce.Do(func() {

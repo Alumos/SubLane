@@ -122,15 +122,46 @@ func (s *Service) selectAllocationAccount(ctx context.Context, userID, groupID i
 	var replacement *db.ListSessionAffinitiesRow
 	stickyAccount := ""
 	carrier := quotaFailoverFrom(ctx)
+	var retry *claudeRetry
+	var rejectedID, concurrentTarget string
 	if carrier != nil {
 		carrier.Strip = nil
+		retry = carrier.retry
+		carrier.retryEnabled = kind == Messages && carrier.Movable && policy.Routing.QuotaFailover
 	}
 	// failoverProvider is set when an exhausted binding moves; foreignState is the binding's new fingerprint set.
 	failoverProvider := ""
 	var foreignState []byte
 	var failoverFrom error
 	existingAccount := ""
-	if existing != nil {
+	if retry != nil {
+		if !carrier.retryEnabled || session != "" && digest != retry.digest {
+			return "", digest, ErrAffinityUnavailable
+		}
+		if err := s.checkClaudeRetry(ctx, q, retry.entry, now); err != nil {
+			return "", digest, err
+		}
+		// A concurrent turn may already have moved this binding. Only follow its
+		// destination if it is still eligible, never race it to a third account.
+		rejectedID = retry.entry.record.AccountID
+		var stored []byte
+		if existing != nil {
+			if existing.Provider != scope || existing.Model != "" && existing.Model != bindingModel {
+				return "", digest, ErrAffinityUnavailable
+			}
+			if existing.AccountID != rejectedID {
+				concurrentTarget = existing.AccountID
+			}
+			replacement, stored = existing, existing.ForeignState
+		} else if session != "" && !derived {
+			return "", digest, ErrAffinityUnavailable
+		}
+		set, encoded, ok := carrier.stateForMove(stored)
+		if !ok {
+			return "", digest, ErrAffinityUnavailable
+		}
+		carrier.Strip, foreignState, failoverProvider = set, encoded, "claude"
+	} else if existing != nil {
 		if derived {
 			stickyAccount, replacement = existing.AccountID, existing
 		} else {
@@ -288,6 +319,10 @@ func (s *Service) selectAllocationAccount(ctx context.Context, userID, groupID i
 	var allocationErr error
 	var egressErr error
 	for _, account := range available {
+		if account.ID == rejectedID || concurrentTarget != "" && account.ID != concurrentTarget {
+			route.Exclusions.Unavailable = min(maxRouteCount, route.Exclusions.Unavailable+1)
+			continue
+		}
 		if !s.accounts.ProviderEnabled(account.Provider) || !policy.AllowsProvider(account.Provider) || !allowed[account.ID] || !account.Enabled || account.Status == "reauth_required" || (provider != "" && account.Provider != provider) || (kind.codexOnly() && account.Provider != "codex") || (failoverProvider != "" && account.Provider != failoverProvider) {
 			if !s.accounts.ProviderEnabled(account.Provider) || !account.Enabled || account.Status == "reauth_required" {
 				route.Exclusions.Unavailable = min(maxRouteCount, route.Exclusions.Unavailable+1)
@@ -460,8 +495,8 @@ func (s *Service) selectAllocationAccount(ctx context.Context, userID, groupID i
 	}
 	// A soft preference can also change accounts. Apply the same state isolation on
 	// that move and every subsequent turn, including after process restart.
-	moved := failoverProvider != ""
-	if derived && existing != nil && kind == Messages && carrier != nil {
+	moved := failoverProvider != "" && replacement != nil
+	if retry == nil && derived && existing != nil && kind == Messages && carrier != nil {
 		if id == existing.AccountID {
 			carrier.Strip = decodeForeignState(existing.ForeignState)
 		} else {
@@ -490,6 +525,18 @@ func (s *Service) selectAllocationAccount(ctx context.Context, userID, groupID i
 		}
 		if err != nil {
 			return "", digest, err
+		}
+	}
+	if retry != nil {
+		retry.modelState, err = s.modelLease(ctx, q, id, model)
+		if err != nil {
+			return "", digest, err
+		}
+		if scheme != 0 {
+			request := allocations.Request{ID: retry.entry.record.RequestID, SchemeID: scheme, UserID: userID, GroupID: groupID, AccountID: id, Model: model, StartedAt: now}
+			if err := allocations.Begin(ctx, q, request, now, s.location()); err != nil {
+				return "", digest, err
+			}
 		}
 	}
 	if err := tx.Commit(); err != nil {

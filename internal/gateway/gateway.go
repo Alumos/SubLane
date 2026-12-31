@@ -479,7 +479,6 @@ func (s *Service) Open(ctx context.Context, userID, groupID int64, raw []byte, h
 		return nil, err
 	}
 	var antiBan accounts.ClaudeAntiBanConfig
-	var antiBanLoaded bool
 	if kind == Messages || kind == Chat {
 		var policyErr error
 		antiBan, policyErr = s.accounts.ClaudeAntiBan(ctx)
@@ -490,7 +489,6 @@ func (s *Service) Open(ctx context.Context, userID, groupID int64, raw []byte, h
 				Message: "Failed to load Claude workspace policy.",
 			}
 		}
-		antiBanLoaded = true
 	}
 	if kind == Messages || kind == Chat {
 		if cleaned, findings, err := upstream.ScanClaudeStego(raw, antiBan.StegoMode); err != nil {
@@ -573,20 +571,35 @@ func (s *Service) Open(ctx context.Context, userID, groupID int64, raw []byte, h
 	failover := newQuotaFailover(input, kind)
 	ctx = withQuotaFailover(ctx, failover)
 	id, digest, err := s.leaseAccount(ctx, entry, session, provider, model, kind, affinity, reviewParentThread(input, headers, model, kind))
-	var leasedAccount accounts.Account
-	if id != "" {
-		if account, lookupErr := s.accounts.Get(ctx, id); lookupErr == nil {
-			leasedAccount = account
-			entry.record.Provider = account.Provider
-		} else if err == nil {
-			err = lookupErr
+	if err != nil {
+		if id != "" {
+			if account, lookupErr := s.accounts.Get(ctx, id); lookupErr == nil {
+				entry.record.Provider = account.Provider
+			}
 		}
+		return nil, err
 	}
+	retry := func(result *upstream.Stream) bool {
+		return s.replaceRejectedClaude(ctx, entry, session, digest, original, result)
+	}
+	exchange, err = s.forwardLeased(ctx, entry, digest, original, input, headers, antiBan, retry)
+	if errors.Is(err, errClaudeReplaced) {
+		// Rebuild the outgoing body and execution identity from the new lease.
+		return s.forwardLeased(ctx, entry, digest, original, input, headers, antiBan, nil)
+	}
+	return exchange, err
+}
+
+func (s *Service) forwardLeased(ctx context.Context, entry *observation, digest [32]byte, original []byte, input map[string]json.RawMessage, headers http.Header, antiBan accounts.ClaudeAntiBanConfig, replace func(*upstream.Stream) bool) (exchange *Exchange, failure error) {
+	id, kind := entry.record.AccountID, entry.kind
+	_, model := groups.SplitModel(entry.record.Model)
+	leasedAccount, err := s.accounts.Get(ctx, id)
 	if err != nil {
 		return nil, err
 	}
+	entry.record.Provider = leasedAccount.Provider
 	if leasedAccount.Provider == "claude" {
-		if !antiBanLoaded {
+		if kind != Messages && kind != Chat {
 			var policyErr error
 			antiBan, policyErr = s.accounts.ClaudeAntiBan(ctx)
 			if policyErr != nil {
@@ -596,7 +609,6 @@ func (s *Service) Open(ctx context.Context, userID, groupID int64, raw []byte, h
 					Message: "Upstream traffic blocked by egress guard: failed to load workspace policy.",
 				}
 			}
-			antiBanLoaded = true
 		}
 		if egressErr := s.claudeAccountEgressWithConfig(ctx, id, leasedAccount.ProxyID, antiBan, true); egressErr != nil {
 			logging.From(ctx).Warn("claude pre-flight egress check blocked session", "account_id", id, "error", egressErr)
@@ -621,10 +633,10 @@ func (s *Service) Open(ctx context.Context, userID, groupID int64, raw []byte, h
 		input["prompt_cache_key"], _ = json.Marshal(hex.EncodeToString(digest[:]))
 	}
 	// Selection names encrypted items from accounts this conversation left; the leased account cannot read them.
-	if stripForeignState(input, failover.Strip) != nil {
+	if stripForeignState(input, quotaFailoverFrom(ctx).Strip) != nil {
 		return nil, upstream.ErrInput
 	}
-	raw, err = json.Marshal(input)
+	raw, err := json.Marshal(input)
 	if err != nil {
 		return nil, upstream.ErrInput
 	}
@@ -648,17 +660,6 @@ func (s *Service) Open(ctx context.Context, userID, groupID int64, raw []byte, h
 	// Use the local resource ID here; a provider credential's account ID may identify a user.
 	upstreamCtx = logging.WithLogger(upstreamCtx, logging.From(ctx).With("request_id", entry.record.RequestID, "tenant_id", s.tenantID, "account_id", id, "provider", entry.record.Provider))
 	if credential.Kind() == "claude" {
-		if !antiBanLoaded {
-			var policyErr error
-			antiBan, policyErr = s.accounts.ClaudeAntiBan(ctx)
-			if policyErr != nil {
-				return nil, &upstream.ClaudeGuardError{
-					Status:  http.StatusServiceUnavailable,
-					Code:    "policy_unavailable",
-					Message: "Failed to load Claude workspace policy.",
-				}
-			}
-		}
 		seenVer := upstream.ExtractClaudeClientVersion(headers.Get("User-Agent"))
 		pinnedVer, needPin := accounts.PickMonotonicVersion(credential.Profile.CCVersion, seenVer)
 		if needPin {
@@ -667,7 +668,7 @@ func (s *Service) Open(ctx context.Context, userID, groupID int64, raw []byte, h
 			}
 		}
 		deviceID, _, _ := s.accounts.ResolveClaudeDeviceID(ctx, credential)
-		keySeed := claudeKeySeed(entry.record.KeyID, userID)
+		keySeed := claudeKeySeed(entry.record.KeyID, entry.record.UserID)
 		sid, _ := upstream.ResolveClaudeSessionID(nil, headers, raw, keySeed, id, antiBan.SessionIDTTLSec)
 		upstreamCtx = upstream.WithClaudeExecution(upstreamCtx, upstream.ClaudeExecutionOptions{
 			Config:        antiBan,
@@ -689,7 +690,11 @@ func (s *Service) Open(ctx context.Context, userID, groupID int64, raw []byte, h
 			return s.provider.Gemini(upstreamCtx, c, raw, outgoing, kind == GeminiStream)
 		}
 		if kind == Messages {
-			return s.provider.Messages(upstreamCtx, c, raw, outgoing)
+			result, err := s.provider.Messages(upstreamCtx, c, raw, outgoing)
+			if replace != nil && err == nil && result != nil && replace(result) {
+				return nil, errClaudeReplaced
+			}
+			return result, err
 		}
 		if kind == Chat {
 			return s.provider.Chat(upstreamCtx, c, raw, outgoing)
@@ -700,6 +705,9 @@ func (s *Service) Open(ctx context.Context, userID, groupID int64, raw []byte, h
 		return s.provider.Responses(upstreamCtx, c, raw, outgoing, kind == Compact)
 	}
 	execute := func(c accounts.Credential) (*upstream.Stream, error) {
+		if replace == nil {
+			return executeOnce(c)
+		}
 		return s.executeWithRetry(ctx, entry, id, model, original, c, executeOnce)
 	}
 	if entry.record.Provider == "codex" || entry.record.Provider == "claude" {
