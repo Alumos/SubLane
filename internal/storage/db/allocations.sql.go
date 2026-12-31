@@ -874,6 +874,32 @@ func (q *Queries) RecoverAllocationEntries(ctx context.Context, tenantID int64) 
 	return err
 }
 
+const releaseRejectedReservation = `-- name: ReleaseRejectedReservation :execrows
+DELETE FROM allocation_entries
+WHERE request_id = ?1 AND scheme_id = ?2
+  AND user_id = ?3 AND account_id = ?4 AND state = 'active'
+`
+
+type ReleaseRejectedReservationParams struct {
+	RequestID string
+	SchemeID  int64
+	UserID    int64
+	AccountID string
+}
+
+func (q *Queries) ReleaseRejectedReservation(ctx context.Context, arg ReleaseRejectedReservationParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, releaseRejectedReservation,
+		arg.RequestID,
+		arg.SchemeID,
+		arg.UserID,
+		arg.AccountID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const saveAllocationRevision = `-- name: SaveAllocationRevision :execlastid
 INSERT INTO allocation_revisions(scheme_id,effective_at,accounting_anchor_at,config) VALUES(?,?,?,?)
 `

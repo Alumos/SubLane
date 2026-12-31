@@ -198,6 +198,21 @@ func Begin(ctx context.Context, q *db.Queries, r Request, now int64, location *t
 	return nil
 }
 
+// ReleaseRejected removes only an active reservation after an explicit upstream rejection.
+// The caller must begin its replacement in the same transaction or roll back.
+func ReleaseRejected(ctx context.Context, q *db.Queries, r Request) error {
+	n, err := q.ReleaseRejectedReservation(ctx, db.ReleaseRejectedReservationParams{
+		RequestID: r.ID, SchemeID: r.SchemeID, UserID: r.UserID, AccountID: r.AccountID,
+	})
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return ErrUnavailable
+	}
+	return nil
+}
+
 type Completion struct {
 	Input, Output, Cached int64
 	// ImageInput is the image share of Input, reported by image generation responses.

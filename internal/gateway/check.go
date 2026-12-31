@@ -134,7 +134,7 @@ func (s *Service) leaseModelCheck(ctx context.Context, id, model string) (func()
 	if err := s.quotaAdmission(ctx, s.queries, account, model); err != nil {
 		return nil, err
 	}
-	modelState, err := s.modelLease(ctx, id, model)
+	modelState, err := s.modelLease(ctx, s.queries, id, model)
 	if err != nil {
 		return nil, err
 	}

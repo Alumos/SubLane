@@ -62,8 +62,8 @@ func modelRuntimeAdmission(state *modelRuntime, now int64, model string) error {
 	return nil
 }
 
-func (s *Service) modelLease(ctx context.Context, id, model string) (*modelRuntime, error) {
-	state, err := s.readModelRuntime(ctx, s.queries, id, model)
+func (s *Service) modelLease(ctx context.Context, q *db.Queries, id, model string) (*modelRuntime, error) {
+	state, err := s.readModelRuntime(ctx, q, id, model)
 	if err != nil || state == nil {
 		return state, err
 	}

@@ -49,6 +49,9 @@ type stateDigest [stateDigestSize]byte
 
 // quotaFailover is owned by one Open call; selection fills Strip for the account it leased.
 type quotaFailover struct {
+	// Only the first rejected Claude generation can request a replacement lease.
+	retryEnabled bool
+	retry        *claudeRetry
 	// Movable is false when the request references provider-held state SubLane cannot replay.
 	Movable bool
 	// Present fingerprints encrypted items carried by the current request.

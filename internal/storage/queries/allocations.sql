@@ -68,6 +68,10 @@ SELECT scheme_id FROM allocation_keys WHERE key_id=?;
 -- name: BeginAllocationEntry :exec
 INSERT INTO allocation_entries(request_id,scheme_id,revision_id,user_id,account_id,model,mode,window_start,reset_at,started_at,state)
 VALUES(?,?,?,?,?,?,?,?,?,?,'active');
+-- name: ReleaseRejectedReservation :execrows
+DELETE FROM allocation_entries
+WHERE request_id = sqlc.arg(request_id) AND scheme_id = sqlc.arg(scheme_id)
+  AND user_id = sqlc.arg(user_id) AND account_id = sqlc.arg(account_id) AND state = 'active';
 -- name: GetAllocationEntry :one
 SELECT * FROM allocation_entries WHERE request_id=?;
 -- name: AllocationHasEntries :one
