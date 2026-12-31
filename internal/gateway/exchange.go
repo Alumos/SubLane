@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/murongg/SubLane/internal/upstream"
+	"github.com/tidwall/gjson"
 )
 
 const canceledStreamDrain = 3 * time.Second
@@ -126,69 +127,114 @@ func (x *Exchange) Events(yield func([]byte) error) error {
 	terminal := ""
 	consumerError := false
 	var downstreamErr error
+	kind := x.entry.kind
+	provider := x.entry.record.Provider
+	firstTokenRecorded := false
 	err := x.Stream.Events(func(raw []byte) error {
-		var event struct {
-			Type  string `json:"type"`
-			Delta string `json:"delta"`
-		}
-		_ = json.Unmarshal(raw, &event)
-		x.mu.Lock()
-		if !x.closed {
-			if x.entry.record.Provider == "codex" && event.Type == "codex.rate_limits" {
+		// Parse only the fields relevant to this protocol outside x.mu so streaming chunks do not
+		// perform redundant full-JSON unmarshals under the exchange lock.
+		eventType := ""
+		var (
+			codexQuota     *upstream.Usage
+			msgFirstToken  bool
+			msgIncomplete  bool
+			msgHasUsage    bool
+			gemFirstToken  bool
+			gemIncomplete  bool
+			gemHasUsage    bool
+			respFirstToken bool
+			respTerminal   bool
+		)
+		switch {
+		case kind == Messages:
+			eventType = gjson.GetBytes(raw, "type").Str
+			if !firstTokenRecorded && eventType == "content_block_delta" {
+				if gjson.GetBytes(raw, "delta.text").Str != "" || gjson.GetBytes(raw, "delta.thinking").Str != "" || gjson.GetBytes(raw, "delta.partial_json").Str != "" {
+					msgFirstToken = true
+				}
+			}
+			if eventType == "message_delta" && gjson.GetBytes(raw, "delta.stop_reason").Str == "max_tokens" {
+				msgIncomplete = true
+			}
+			msgHasUsage = bytes.Contains(raw, []byte(`"usage"`))
+		case kind.IsGemini():
+			if !firstTokenRecorded || bytes.Contains(raw, []byte("MAX_TOKENS")) {
+				gemFirstToken, gemIncomplete = upstream.GeminiEventInfo(raw)
+			}
+			gemHasUsage = bytes.Contains(raw, []byte(`"usageMetadata"`))
+		default:
+			eventType = gjson.GetBytes(raw, "type").Str
+			if provider == "codex" && eventType == "codex.rate_limits" {
 				if value, ok := upstream.QuotaEvent(raw, x.entry.service.now()); ok {
 					// Stream events can describe pre-request usage. Never advance the
 					// accounting read boundary to completion just because the frame arrived late.
 					value.ReadStartedAt = x.entry.quotaReadStartedAt
-					x.entry.quota = &value
+					codexQuota = &value
 				}
 			}
-			if x.entry.kind == Messages {
-				var message struct {
-					Type  string `json:"type"`
-					Delta struct {
-						Text, Thinking string
-						PartialJSON    string `json:"partial_json"`
-						StopReason     string `json:"stop_reason"`
-					} `json:"delta"`
-				}
-				_ = json.Unmarshal(raw, &message)
-				if message.Type == "content_block_delta" && (message.Delta.Text != "" || message.Delta.Thinking != "" || message.Delta.PartialJSON != "") && x.entry.record.FirstTokenMs == nil {
-					elapsed := max(0, x.entry.service.now().Sub(x.entry.started).Milliseconds())
-					x.entry.record.FirstTokenMs = &elapsed
-				}
-				x.entry.record.InputTokens, x.entry.record.OutputTokens, x.entry.record.CachedTokens = x.Stream.MessageUsage(raw)
-				if message.Delta.StopReason == "max_tokens" {
-					terminal = "response.incomplete"
-				}
-			} else if x.entry.kind.IsGemini() {
-				output, incomplete := upstream.GeminiEventInfo(raw)
-				if output && x.entry.record.FirstTokenMs == nil {
-					elapsed := max(0, x.entry.service.now().Sub(x.entry.started).Milliseconds())
-					x.entry.record.FirstTokenMs = &elapsed
-				}
-				x.entry.record.InputTokens, x.entry.record.OutputTokens, x.entry.record.CachedTokens = x.Stream.GeminiUsage(raw)
-				if incomplete {
-					terminal = "response.incomplete"
-				}
-			} else {
-				// Lifecycle events and empty deltas are not generated output. Missing observations
-				// stay null, including compact or buffered responses without a measurable delta.
-				if event.Delta != "" && x.entry.record.FirstTokenMs == nil {
-					switch event.Type {
-					case "response.output_text.delta", "response.reasoning_text.delta", "response.reasoning_summary_text.delta", "response.function_call_arguments.delta":
-						elapsed := max(0, x.entry.service.now().Sub(x.entry.started).Milliseconds())
-						x.entry.record.FirstTokenMs = &elapsed
+			if !firstTokenRecorded {
+				switch eventType {
+				case "response.output_text.delta", "response.reasoning_text.delta", "response.reasoning_summary_text.delta", "response.function_call_arguments.delta":
+					if gjson.GetBytes(raw, "delta").Str != "" {
+						respFirstToken = true
 					}
 				}
-				if event.Type == "response.completed" || event.Type == "response.incomplete" || event.Type == "response.failed" {
-					terminal = event.Type
-					x.entry.observe(raw)
-					x.entry.usageFinal = x.entry.record.InputTokens != nil && x.entry.record.OutputTokens != nil
-				}
+			}
+			if eventType == "response.completed" || eventType == "response.incomplete" || eventType == "response.failed" {
+				respTerminal = true
 			}
 		}
-		x.mu.Unlock()
-		if event.Type == "response.failed" || downstreamErr != nil {
+
+		needLock := codexQuota != nil || msgFirstToken || msgIncomplete || msgHasUsage || gemFirstToken || gemIncomplete || gemHasUsage || respFirstToken || respTerminal
+		if needLock {
+			x.mu.Lock()
+			if !x.closed {
+				if codexQuota != nil {
+					x.entry.quota = codexQuota
+				}
+				switch {
+				case kind == Messages:
+					if msgFirstToken && x.entry.record.FirstTokenMs == nil {
+						elapsed := max(0, x.entry.service.now().Sub(x.entry.started).Milliseconds())
+						x.entry.record.FirstTokenMs = &elapsed
+						firstTokenRecorded = true
+					}
+					if msgHasUsage {
+						x.entry.record.InputTokens, x.entry.record.OutputTokens, x.entry.record.CachedTokens = x.Stream.MessageUsage(raw)
+					}
+					if msgIncomplete {
+						terminal = "response.incomplete"
+					}
+				case kind.IsGemini():
+					if gemFirstToken && x.entry.record.FirstTokenMs == nil {
+						elapsed := max(0, x.entry.service.now().Sub(x.entry.started).Milliseconds())
+						x.entry.record.FirstTokenMs = &elapsed
+						firstTokenRecorded = true
+					}
+					if gemHasUsage {
+						x.entry.record.InputTokens, x.entry.record.OutputTokens, x.entry.record.CachedTokens = x.Stream.GeminiUsage(raw)
+					}
+					if gemIncomplete {
+						terminal = "response.incomplete"
+					}
+				default:
+					// Lifecycle events and empty deltas are not generated output. Missing observations
+					// stay null, including compact or buffered responses without a measurable delta.
+					if respFirstToken && x.entry.record.FirstTokenMs == nil {
+						elapsed := max(0, x.entry.service.now().Sub(x.entry.started).Milliseconds())
+						x.entry.record.FirstTokenMs = &elapsed
+						firstTokenRecorded = true
+					}
+					if respTerminal {
+						terminal = eventType
+						x.entry.observe(raw)
+						x.entry.usageFinal = x.entry.record.InputTokens != nil && x.entry.record.OutputTokens != nil
+					}
+				}
+			}
+			x.mu.Unlock()
+		}
+		if eventType == "response.failed" || downstreamErr != nil {
 			return nil
 		}
 		err := yield(raw)

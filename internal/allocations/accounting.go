@@ -3,9 +3,21 @@ package allocations
 import (
 	"context"
 	"encoding/json"
+	"sync"
 
 	"github.com/murongg/SubLane/internal/storage/db"
 )
+
+var (
+	capDecMu    sync.RWMutex
+	capDecCache = make(map[capDecKey]Config, 128)
+)
+
+type capDecKey struct {
+	revision int64
+	hash     uint64
+	length   int
+}
 
 func memberLimit(config Config, member Share, window allocationWindow) int64 {
 	if config.Mode == "ratio" {
@@ -97,10 +109,25 @@ func (a *accounting) capture(ctx context.Context, revision int64) (Config, error
 	if err != nil {
 		return Config{}, err
 	}
+	key := capDecKey{revision: revision, hash: hashString(revDecSeed, raw), length: len(raw)}
+	capDecMu.RLock()
+	if cached, ok := capDecCache[key]; ok {
+		capDecMu.RUnlock()
+		a.captured[revision] = cached
+		return cached, nil
+	}
+	capDecMu.RUnlock()
+
 	var config Config
 	if err := json.Unmarshal([]byte(raw), &config); err != nil {
 		return Config{}, err
 	}
+	capDecMu.Lock()
+	if len(capDecCache) >= maxDecodedRevisionCache {
+		clear(capDecCache)
+	}
+	capDecCache[key] = config
+	capDecMu.Unlock()
 	a.captured[revision] = config
 	return config, nil
 }

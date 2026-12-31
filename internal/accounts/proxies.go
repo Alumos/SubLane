@@ -129,6 +129,15 @@ func parseAnyProxy(raw string) (parsedProxySpec, error) {
 }
 
 func (s *Service) openProxy(id string, encrypted []byte) (string, error) {
+	if len(encrypted) > 0 {
+		h := hashCiphertext(encrypted)
+		s.decMu.RLock()
+		if entry, ok := s.proxyCache[id]; ok && entry.hash == h && entry.length == len(encrypted) {
+			s.decMu.RUnlock()
+			return entry.raw, nil
+		}
+		s.decMu.RUnlock()
+	}
 	address, err := s.vault.Open("proxy:"+id, encrypted)
 	if err != nil {
 		return "", err
@@ -138,10 +147,18 @@ func (s *Service) openProxy(id string, encrypted []byte) (string, error) {
 		if _, err := mihomo.Decode(raw); err != nil {
 			return "", ErrProxyInput
 		}
-		return raw, nil
-	}
-	if _, err := parseProxy(raw); err != nil {
+	} else if _, err := parseProxy(raw); err != nil {
 		return "", ErrProxyInput
+	}
+	if len(encrypted) > 0 {
+		s.decMu.Lock()
+		if s.proxyCache == nil {
+			s.proxyCache = make(map[string]cachedProxy, 32)
+		} else if len(s.proxyCache) >= 512 {
+			clear(s.proxyCache)
+		}
+		s.proxyCache[id] = cachedProxy{hash: hashCiphertext(encrypted), length: len(encrypted), raw: raw}
+		s.decMu.Unlock()
 	}
 	return raw, nil
 }

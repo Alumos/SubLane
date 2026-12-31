@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { queryOptions, type QueryClient } from '@tanstack/react-query'
 import { authKey, type AuthState } from './auth'
+import { getNumberFormat } from './intl'
 import { ApiError, request } from './request'
 import { selectedWorkspace } from './workspace'
 import { providers } from './accounts'
@@ -9,7 +10,7 @@ import { cachePage, paginationFields } from './pagination'
 export function formatRequestCost(value: number | null, language: string) {
   return value === null
     ? '—'
-    : new Intl.NumberFormat(language, {
+    : getNumberFormat(language, {
         style: 'currency',
         currency: 'USD',
         minimumFractionDigits: 2,

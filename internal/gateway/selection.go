@@ -69,9 +69,11 @@ func (s *Service) selectAllocationAccount(ctx context.Context, userID, groupID i
 		known, supported := s.catalogSupports(value, model, provider)
 		return known, supported, nil
 	}
+	quotaDecisions := make(map[string]quotaDecision, len(rows))
 	quotaAdmission := func(account accounts.Account, model string) error {
 		row := snapshots[account.ID]
 		decision := s.snapshotQuota(account.Provider, model, row.UsageSnapshot, row.UsageUpdatedAt)
+		quotaDecisions[account.ID] = decision
 		if decision.State == "exhausted" {
 			return &QuotaError{RetryAfter: max(1, decision.RetryAt-s.now().Unix())}
 		}
@@ -318,6 +320,10 @@ func (s *Service) selectAllocationAccount(ctx context.Context, userID, groupID i
 	var coolingModel string
 	var allocationErr error
 	var egressErr error
+	// allocations.Check depends only on (scheme, user, group, model), never on the candidate account.
+	// Evaluate it lazily on the first otherwise-eligible candidate so error precedence stays identical.
+	allocChecked := false
+	var allocCheckErr error
 	for _, account := range available {
 		if account.ID == rejectedID || concurrentTarget != "" && account.ID != concurrentTarget {
 			route.Exclusions.Unavailable = min(maxRouteCount, route.Exclusions.Unavailable+1)
@@ -396,12 +402,16 @@ func (s *Service) selectAllocationAccount(ctx context.Context, userID, groupID i
 			return "", digest, err
 		}
 		if scheme != 0 {
-			if _, err := allocations.Check(ctx, q, scheme, userID, groupID, account.ID, model, now, s.location()); err != nil {
-				if !errors.Is(err, allocations.ErrQuota) && !errors.Is(err, allocations.ErrPending) && !errors.Is(err, allocations.ErrRisk) && !errors.Is(err, allocations.ErrUnpriced) && !errors.Is(err, allocations.ErrUnavailable) {
-					return "", digest, err
+			if !allocChecked {
+				_, allocCheckErr = allocations.Check(ctx, q, scheme, userID, groupID, account.ID, model, now, s.location())
+				allocChecked = true
+			}
+			if allocCheckErr != nil {
+				if !errors.Is(allocCheckErr, allocations.ErrQuota) && !errors.Is(allocCheckErr, allocations.ErrPending) && !errors.Is(allocCheckErr, allocations.ErrRisk) && !errors.Is(allocCheckErr, allocations.ErrUnpriced) && !errors.Is(allocCheckErr, allocations.ErrUnavailable) {
+					return "", digest, allocCheckErr
 				}
-				route.Exclusions.reject(err)
-				allocationErr = err
+				route.Exclusions.reject(allocCheckErr)
+				allocationErr = allocCheckErr
 				continue
 			}
 		}
@@ -463,7 +473,10 @@ func (s *Service) selectAllocationAccount(ctx context.Context, userID, groupID i
 		total := 0
 		for i, candidate := range candidates {
 			row := snapshots[candidate]
-			decision := s.snapshotQuota(row.Provider, model, row.UsageSnapshot, row.UsageUpdatedAt)
+			decision, ok := quotaDecisions[candidate]
+			if !ok {
+				decision = s.snapshotQuota(row.Provider, model, row.UsageSnapshot, row.UsageUpdatedAt)
+			}
 			// Percentages across providers are incomparable; partial observations keep equal rotation.
 			if row.Provider != snapshots[candidates[0]].Provider || decision.Weight == 0 {
 				total = 0

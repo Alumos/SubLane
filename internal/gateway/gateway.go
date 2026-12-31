@@ -549,17 +549,18 @@ func (s *Service) Open(ctx context.Context, userID, groupID int64, raw []byte, h
 	if err != nil {
 		return nil, err
 	}
-	if err := s.AuthorizeModel(ctx, userID, groupID, requestedModel); err != nil {
+	policy, err := s.authorizeModelPolicy(ctx, userID, groupID, requestedModel)
+	if err != nil {
 		return nil, err
 	}
 	discoveryProvider := provider
 	if kind.codexOnly() {
 		discoveryProvider = "codex"
 	}
-	if err := s.warmCatalogs(ctx, userID, groupID, discoveryProvider, true); err != nil {
+	if err := s.warmCatalogsWithPolicy(ctx, policy, groupID, discoveryProvider, true); err != nil {
 		return nil, err
 	}
-	if err := s.warmUsage(ctx, userID, groupID, discoveryProvider); err != nil {
+	if err := s.warmUsageAuthorized(ctx, groupID, discoveryProvider); err != nil {
 		return nil, err
 	}
 	affinity := requestAffinity(input, kind)
@@ -626,19 +627,33 @@ func (s *Service) forwardLeased(ctx context.Context, entry *observation, digest 
 		outgoing = make(http.Header)
 	}
 	// Isolate provider-side session and prompt-cache identifiers between SubLane members.
+	// Always marshal on replacement retries (replace == nil) because input may have been mutated
+	// on the initial attempt (e.g. prompt_cache_key stripped) while original still holds client bytes.
 	outgoing.Set("Session_id", fmt.Sprintf("%x-%x-%x-%x-%x", digest[:4], digest[4:6], digest[6:8], digest[8:10], digest[10:16]))
+	bodyModified := entry.record.Model != model || replace == nil
 	if kind == Messages || kind.IsGemini() || kind.IsImage() {
-		delete(input, "prompt_cache_key")
+		if _, exists := input["prompt_cache_key"]; exists {
+			delete(input, "prompt_cache_key")
+			bodyModified = true
+		}
 	} else {
 		input["prompt_cache_key"], _ = json.Marshal(hex.EncodeToString(digest[:]))
+		bodyModified = true
 	}
 	// Selection names encrypted items from accounts this conversation left; the leased account cannot read them.
-	if stripForeignState(input, quotaFailoverFrom(ctx).Strip) != nil {
-		return nil, upstream.ErrInput
+	strip := quotaFailoverFrom(ctx).Strip
+	if len(strip) > 0 {
+		if stripForeignState(input, strip) != nil {
+			return nil, upstream.ErrInput
+		}
+		bodyModified = true
 	}
-	raw, err := json.Marshal(input)
-	if err != nil {
-		return nil, upstream.ErrInput
+	raw := original
+	if bodyModified {
+		raw, err = json.Marshal(input)
+		if err != nil {
+			return nil, upstream.ErrInput
+		}
 	}
 	credential, err := s.accounts.Prepare(ctx, id, s.provider.Refresh)
 	if err != nil {

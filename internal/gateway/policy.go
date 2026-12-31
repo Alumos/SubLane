@@ -6,6 +6,7 @@ import (
 	"errors"
 
 	"github.com/murongg/SubLane/internal/groups"
+	"github.com/murongg/SubLane/internal/storage"
 	"github.com/murongg/SubLane/internal/storage/db"
 	"github.com/murongg/SubLane/internal/upstream"
 )
@@ -13,7 +14,7 @@ import (
 var ErrModelNotAllowed = errors.New("model_not_allowed")
 
 func (s *Service) modelPolicy(ctx context.Context, userID, groupID int64) (groups.ModelPolicy, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(storage.WithReadOnlyTx(ctx), nil)
 	if err != nil {
 		return groups.ModelPolicy{}, err
 	}
@@ -48,16 +49,21 @@ func policyHasProvider(policy groups.ModelPolicy, provider string) bool {
 
 // AuthorizeModel also covers local WebSocket prewarm, which does not execute an upstream request.
 func (s *Service) AuthorizeModel(ctx context.Context, userID, groupID int64, model string) error {
+	_, err := s.authorizeModelPolicy(ctx, userID, groupID, model)
+	return err
+}
+
+func (s *Service) authorizeModelPolicy(ctx context.Context, userID, groupID int64, model string) (groups.ModelPolicy, error) {
 	_, native := groups.SplitModel(model)
 	if native == "" || len(native) > 128 {
-		return upstream.ErrInput
+		return groups.ModelPolicy{}, upstream.ErrInput
 	}
 	policy, err := s.modelPolicy(ctx, userID, groupID)
 	if err != nil {
-		return err
+		return groups.ModelPolicy{}, err
 	}
 	if !policy.Allows(model) {
-		return ErrModelNotAllowed
+		return groups.ModelPolicy{}, ErrModelNotAllowed
 	}
-	return nil
+	return policy, nil
 }

@@ -1,13 +1,19 @@
 package server
 
 import (
+	"encoding/json"
 	"net/http"
+	"sync"
 
 	"github.com/murongg/SubLane/internal/pricing"
 )
 
 type pricingHTTP struct {
-	service *pricing.Service
+	service   *pricing.Service
+	mu        sync.RWMutex
+	version   uint64
+	updatedAt int64
+	payload   []byte
 }
 
 func (h *pricingHTTP) catalog(w http.ResponseWriter, r *http.Request) {
@@ -15,11 +21,32 @@ func (h *pricingHTTP) catalog(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "unavailable"})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	version := h.service.Version()
+	updatedAt := h.service.UpdatedAt()
+	h.mu.RLock()
+	if h.payload != nil && h.version == version && h.updatedAt == updatedAt {
+		payload := h.payload
+		h.mu.RUnlock()
+		writeRawJSON(w, payload)
+		return
+	}
+	h.mu.RUnlock()
+
+	encoded, err := json.Marshal(map[string]any{
 		"unit":       "micro_usd_per_million_tokens",
-		"updated_at": h.service.UpdatedAt(),
+		"updated_at": updatedAt,
 		"prices":     h.service.List(),
 	})
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "unavailable"})
+		return
+	}
+	h.mu.Lock()
+	h.version = version
+	h.updatedAt = updatedAt
+	h.payload = encoded
+	h.mu.Unlock()
+	writeRawJSON(w, encoded)
 }
 
 func (h *pricingHTTP) refresh(w http.ResponseWriter, r *http.Request) {

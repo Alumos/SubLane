@@ -12,6 +12,7 @@ import (
 	"github.com/murongg/SubLane/internal/accounts"
 	"github.com/murongg/SubLane/internal/groups"
 	"github.com/murongg/SubLane/internal/pricing"
+	"github.com/murongg/SubLane/internal/storage"
 	"github.com/murongg/SubLane/internal/storage/db"
 	"github.com/murongg/SubLane/internal/upstream"
 )
@@ -74,6 +75,17 @@ func (c *catalogCache) close() {
 func catalogUsable(value accounts.Catalog, now time.Time) bool {
 	return value.UpdatedAt > 0 && now.Unix() >= value.UpdatedAt && now.Unix()-value.UpdatedAt < int64(catalogMaxAge.Seconds())
 }
+func (c *catalogCache) isStale(value accounts.Catalog, e *catalogEntry, source string) bool {
+	now := c.now()
+	if value.Source != source || value.UpdatedAt <= 0 || !catalogUsable(value, now) || now.Unix()-value.UpdatedAt >= int64(catalogTTL.Seconds()) {
+		return true
+	}
+	if e != nil && e.revision == value.Revision && e.err != nil && !errors.Is(e.err, ErrBusy) {
+		return true
+	}
+	return false
+}
+
 func (c *catalogCache) state(value accounts.Catalog, e *catalogEntry, source string) CatalogSnapshot {
 	now := c.now()
 	result := CatalogSnapshot{Catalog: value, Known: value.UpdatedAt > 0, ServerTime: now.Unix(), Usable: catalogUsable(value, now)}
@@ -283,18 +295,18 @@ type GroupCatalog struct {
 }
 
 func (s *Service) warmCatalogs(ctx context.Context, userID, groupID int64, provider string, wait bool) error {
+	policy, err := s.modelPolicy(ctx, userID, groupID)
+	if err != nil {
+		return err
+	}
+	return s.warmCatalogsWithPolicy(ctx, policy, groupID, provider, wait)
+}
+
+func (s *Service) warmCatalogsWithPolicy(ctx context.Context, policy groups.ModelPolicy, groupID int64, provider string, wait bool) error {
 	if wait {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, 45*time.Second)
 		defer cancel()
-	}
-	_, err := poolAccounts(ctx, s.queries, userID, groupID)
-	if err != nil {
-		return err
-	}
-	policy, err := s.modelPolicy(ctx, userID, groupID)
-	if err != nil {
-		return err
 	}
 	if policy.Restricted && len(policy.Models) == 0 {
 		return nil
@@ -314,13 +326,13 @@ func (s *Service) warmCatalogs(ctx context.Context, userID, groupID int64, provi
 		}
 		c := s.catalog
 		c.mu.Lock()
-		state := c.state(saved, c.entries[account.ID], s.provider.CatalogSource(account.Provider))
+		stale := c.isStale(saved, c.entries[account.ID], s.provider.CatalogSource(account.Provider))
 		c.mu.Unlock()
 		// Selection rechecks current policy and lifecycle; fresh pool snapshots need no per-account reads.
-		if !state.Stale {
+		if !stale {
 			continue
 		}
-		state, err = s.AccountCatalog(ctx, account.ID, false)
+		state, err := s.AccountCatalog(ctx, account.ID, false)
 		if err != nil && ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -349,7 +361,7 @@ func (s *Service) groupCatalog(ctx context.Context, userID, groupID int64, wait,
 	}
 	// Membership, policy, account status and saved capabilities share one final SQLite snapshot.
 	// No upstream IO runs in this transaction, including when warming raced with a group edit.
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(storage.WithReadOnlyTx(ctx), nil)
 	if err != nil {
 		return result, err
 	}

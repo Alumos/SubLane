@@ -4,7 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"math/big"
+	"math"
+	"math/bits"
 	"sort"
 	"strconv"
 	"strings"
@@ -23,13 +24,8 @@ type KeyUsageSummary struct {
 	HasUnpriced           bool
 }
 
-var (
-	bigMillion     = big.NewInt(1_000_000)
-	bigHalfMillion = big.NewInt(500_000)
-)
-
 // estimateCostMicroUSD converts token counts and micro-USD-per-million rates into total micro-USD
-// without single-request token caps so cumulative key/period totals never overflow.
+// using exact 128-bit arithmetic with zero heap allocations so cumulative totals never overflow.
 func estimateCostMicroUSD(price pricing.Price, input, output, cached int64) int64 {
 	if input < 0 {
 		input = 0
@@ -44,28 +40,44 @@ func estimateCostMicroUSD(price pricing.Price, input, output, cached int64) int6
 		cached = input
 	}
 	uncached := input - cached
-	sum := new(big.Int)
-	if uncached > 0 && price.Input > 0 {
-		sum.Add(sum, new(big.Int).Mul(big.NewInt(uncached), big.NewInt(price.Input)))
+	var hi, lo uint64
+	overflow := false
+	addTerm := func(tokens, rate int64) {
+		if tokens <= 0 || rate <= 0 {
+			return
+		}
+		pHi, pLo := bits.Mul64(uint64(tokens), uint64(rate))
+		var c1, c2 uint64
+		lo, c1 = bits.Add64(lo, pLo, 0)
+		hi, c2 = bits.Add64(hi, pHi, c1)
+		if c2 != 0 {
+			overflow = true
+		}
 	}
-	if cached > 0 && price.Cached > 0 {
-		sum.Add(sum, new(big.Int).Mul(big.NewInt(cached), big.NewInt(price.Cached)))
+	addTerm(uncached, price.Input)
+	addTerm(cached, price.Cached)
+	addTerm(output, price.Output)
+	const saturated = int64(1<<62 - 1)
+	if overflow {
+		return saturated
 	}
-	if output > 0 && price.Output > 0 {
-		sum.Add(sum, new(big.Int).Mul(big.NewInt(output), big.NewInt(price.Output)))
-	}
-	if sum.Sign() <= 0 {
+	if hi == 0 && lo == 0 {
 		return 0
 	}
-	rounded := new(big.Int).Add(sum, bigHalfMillion)
-	rounded.Quo(rounded, bigMillion)
-	if rounded.Sign() == 0 {
+	var c1, c2 uint64
+	lo, c1 = bits.Add64(lo, 500_000, 0)
+	hi, c2 = bits.Add64(hi, 0, c1)
+	if c2 != 0 || hi >= 1_000_000 {
+		return saturated
+	}
+	q, _ := bits.Div64(hi, lo, 1_000_000)
+	if q == 0 {
 		return 1
 	}
-	if !rounded.IsInt64() {
-		return 1<<62 - 1
+	if q > math.MaxInt64 {
+		return saturated
 	}
-	return rounded.Int64()
+	return int64(q)
 }
 
 // KeyUsageCosts aggregates lifetime usage and equivalent USD cost per API key using the live model
@@ -204,10 +216,18 @@ func pruneAccountUsage(ctx context.Context, connection *sql.DB, beforeHour int64
 }
 
 func windowStartForStamp(stamp int64, windows [][2]int64) (int64, bool) {
-	for _, w := range windows {
-		if stamp >= w[0] && stamp < w[1] {
-			return w[0], true
+	// Windows are sorted and contiguous in ascending order.
+	lo, hi := 0, len(windows)
+	for lo < hi {
+		mid := int(uint(lo+hi) >> 1)
+		if windows[mid][1] <= stamp {
+			lo = mid + 1
+		} else {
+			hi = mid
 		}
+	}
+	if lo < len(windows) && stamp >= windows[lo][0] && stamp < windows[lo][1] {
+		return windows[lo][0], true
 	}
 	return 0, false
 }

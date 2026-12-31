@@ -8,10 +8,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"math/big"
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -20,6 +22,7 @@ import (
 	"github.com/murongg/SubLane/internal/audit"
 	"github.com/murongg/SubLane/internal/groups"
 	"github.com/murongg/SubLane/internal/pricing"
+	"github.com/murongg/SubLane/internal/storage"
 	"github.com/murongg/SubLane/internal/storage/db"
 )
 
@@ -105,6 +108,7 @@ type Revision struct {
 	AccountingAnchorAt int64         `json:"accounting_anchor_at"`
 	Config             Config        `json:"config"`
 	PriceCoverage      PriceCoverage `json:"price_coverage"`
+	rateIndex          map[string]Rate
 }
 type Scheme struct {
 	ID              int64  `json:"id"`
@@ -239,6 +243,13 @@ func normalize(c *Config) error {
 	if (c.Mode == "amount" || c.Mode == "windows" || c.Mode == "ratio" && c.RatioUnit == "amount") && len(c.Rates) == 0 {
 		return ErrInput
 	}
+	// Clone slices before in-place normalization so cached Revision configs are never mutated.
+	if len(c.Rates) > 0 {
+		c.Rates = slices.Clone(c.Rates)
+	}
+	if len(c.Members) > 0 {
+		c.Members = slices.Clone(c.Members)
+	}
 	models := map[string]bool{}
 	for i, r := range c.Rates {
 		_, model := groups.SplitModel(r.Model)
@@ -275,7 +286,38 @@ func Current(ctx context.Context, q *db.Queries, id, now int64) (Revision, error
 	}
 	return storedRevision(r)
 }
+
+var (
+	revDecSeed  = maphash.MakeSeed()
+	revDecMu    sync.RWMutex
+	revDecCache = make(map[revDecKey]Revision, 128)
+)
+
+const maxDecodedRevisionCache = 512
+
+type revDecKey struct {
+	id     int64
+	at     int64
+	hash   uint64
+	length int
+}
+
+func hashString(seed maphash.Seed, s string) uint64 {
+	var h maphash.Hash
+	h.SetSeed(seed)
+	_, _ = h.WriteString(s)
+	return h.Sum64()
+}
+
 func decodeRevision(id, at int64, raw string) (Revision, error) {
+	key := revDecKey{id: id, at: at, hash: hashString(revDecSeed, raw), length: len(raw)}
+	revDecMu.RLock()
+	if cached, ok := revDecCache[key]; ok {
+		revDecMu.RUnlock()
+		return cached, nil
+	}
+	revDecMu.RUnlock()
+
 	r := Revision{ID: id, EffectiveAt: at, AccountingAnchorAt: at}
 	if err := json.Unmarshal([]byte(raw), &r.Config); err != nil {
 		return r, err
@@ -283,6 +325,19 @@ func decodeRevision(id, at int64, raw string) (Revision, error) {
 	if !validPeriod(r.Config) {
 		return r, ErrInput
 	}
+	if len(r.Config.Rates) > 0 {
+		idx := make(map[string]Rate, len(r.Config.Rates))
+		for _, rate := range r.Config.Rates {
+			idx[rate.Model] = rate
+		}
+		r.rateIndex = idx
+	}
+	revDecMu.Lock()
+	if len(revDecCache) >= maxDecodedRevisionCache {
+		clear(revDecCache)
+	}
+	revDecCache[key] = r
+	revDecMu.Unlock()
 	return r, nil
 }
 func storedRevision(row db.AllocationRevision) (Revision, error) {
@@ -292,7 +347,7 @@ func storedRevision(row db.AllocationRevision) (Revision, error) {
 }
 
 func (s *Service) Schemes(ctx context.Context) ([]Scheme, error) {
-	tx, err := s.conn.BeginTx(ctx, nil)
+	tx, err := s.conn.BeginTx(storage.WithReadOnlyTx(ctx), nil)
 	if err != nil {
 		return nil, err
 	}

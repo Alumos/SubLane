@@ -7,16 +7,14 @@ import (
 	"github.com/murongg/SubLane/internal/gateway"
 )
 
-type streamEvent struct {
-	data  []byte
-	reply chan error
-}
-
 // Event reads happen separately so idle upstreams cannot prevent downstream
 // keepalive. Only this loop invokes writers; heartbeats never reset upstream idle.
 func consumeEvents(ctx context.Context, result *gateway.Exchange, idle, keepalive time.Duration, yield func([]byte) error, heartbeat func() error) error {
 	operation, cancel := context.WithCancel(ctx)
-	events := make(chan streamEvent)
+	// Reuse a single ping-pong reply channel across the entire stream instead of allocating
+	// a new channel per SSE chunk.
+	events := make(chan []byte)
+	reply := make(chan error, 1)
 	done := make(chan error, 1)
 	stopped := make(chan struct{})
 	// The caller still validates/translates terminal output before releasing its lease.
@@ -29,14 +27,13 @@ func consumeEvents(ctx context.Context, result *gateway.Exchange, idle, keepaliv
 	go func() {
 		defer close(stopped)
 		done <- result.Events(func(data []byte) error {
-			event := streamEvent{data: data, reply: make(chan error, 1)}
 			select {
-			case events <- event:
+			case events <- data:
 			case <-operation.Done():
 				return operation.Err()
 			}
 			select {
-			case err := <-event.reply:
+			case err := <-reply:
 				return err
 			case <-operation.Done():
 				return operation.Err()
@@ -64,12 +61,12 @@ func consumeEvents(ctx context.Context, result *gateway.Exchange, idle, keepaliv
 	}
 	for {
 		select {
-		case event := <-events:
+		case data := <-events:
 			if idleTimer != nil {
 				idleTimer.Reset(idle)
 			}
-			err := yield(event.data)
-			event.reply <- err
+			err := yield(data)
+			reply <- err
 			if err != nil {
 				<-stopped
 				finished = true

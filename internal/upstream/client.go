@@ -44,7 +44,7 @@ var (
 type Client struct {
 	ultra             UltraOptions
 	engineOnce        sync.Once
-	lifecycleMu       sync.Mutex
+	lifecycleMu       sync.RWMutex
 	closed            bool
 	engineErr         error
 	runtime           *sdkRuntime

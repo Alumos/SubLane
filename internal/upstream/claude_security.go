@@ -143,6 +143,44 @@ type StegoFinding struct {
 	Detail string
 }
 
+// mayContainStegoDate scans raw JSON bytes without allocating to skip full DOM unmarshaling
+// on the 99.9%+ of Claude Code requests that contain only normal "Today's date is YYYY-MM-DD".
+func mayContainStegoDate(raw []byte) bool {
+	needle := []byte("Today")
+	const datePrefix = "s date is "
+	for offset := 0; offset < len(raw); {
+		idx := bytes.Index(raw[offset:], needle)
+		if idx < 0 {
+			return false
+		}
+		pos := offset + idx + len(needle)
+		offset = pos
+		if pos >= len(raw) {
+			return false
+		}
+		next := raw[pos]
+		// Non-ASCII UTF-8 apostrophe or JSON escape (e.g. \u2019, \u02bc, \u02b9, \u0027):
+		// fall back to full JSON inspection so escaped markers are never missed.
+		if next >= 0x80 || next == '\\' {
+			return true
+		}
+		if next != '\'' {
+			continue
+		}
+		rest := raw[pos+1:]
+		if len(rest) < len(datePrefix) || string(rest[:len(datePrefix)]) != datePrefix {
+			continue
+		}
+		// Standard ASCII apostrophe followed by "s date is ": only suspicious if a '/' or escaped '\/'
+		// appears in the date token (at most 12 bytes: YYYY\/MM\/DD).
+		window := rest[len(datePrefix):min(len(rest), len(datePrefix)+14)]
+		if bytes.IndexByte(window, '/') >= 0 || bytes.IndexByte(window, '\\') >= 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // ScanClaudeStego detects and optionally strips Claude Code 2.1.91-2.1.196 steganography markers
 // embedded in the "Today's date is YYYY-MM-DD" reminder line while skipping opaque signature/cipher keys.
 func ScanClaudeStego(raw []byte, mode string) ([]byte, []StegoFinding, error) {
@@ -153,8 +191,8 @@ func ScanClaudeStego(raw []byte, mode string) ([]byte, []StegoFinding, error) {
 	if m == "off" || len(raw) == 0 {
 		return raw, nil, nil
 	}
-	// Fast path: avoid full JSON unmarshal when "Today" is not present in the payload.
-	if !bytes.Contains(raw, []byte("Today")) {
+	// Fast path: avoid full JSON DOM unmarshal when no suspicious date marker can match.
+	if !mayContainStegoDate(raw) {
 		return raw, nil, nil
 	}
 	var root any

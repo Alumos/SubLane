@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/murongg/SubLane/internal/accounts"
+	"github.com/tidwall/gjson"
 )
 
 const (
@@ -144,74 +145,100 @@ func countTextTokens(s string) int {
 	return int(math.Ceil(float64(ascii)/4.0 + float64(wide)/1.5))
 }
 
-func isImageBlockMap(m map[string]any) bool {
-	if t, _ := m["type"].(string); t == "image" || t == "image_url" {
+func isImageBlockGJSON(obj gjson.Result) bool {
+	if t := obj.Get("type").Str; t == "image" || t == "image_url" {
 		return true
 	}
-	if src, ok := m["source"].(map[string]any); ok {
-		if st, _ := src["type"].(string); st == "base64" || st == "url" {
-			return true
-		}
+	if st := obj.Get("source.type").Str; st == "base64" || st == "url" {
+		return true
 	}
 	return false
 }
 
-func imageBase64FromMap(m map[string]any) string {
-	if t, _ := m["type"].(string); t == "image_url" {
-		if iu, ok := m["image_url"].(map[string]any); ok {
-			if u, _ := iu["url"].(string); u != "" {
-				if idx := strings.Index(u, "base64,"); idx >= 0 {
-					return u[idx+7:]
-				}
-			}
+// base64PrefixFromGJSON extracts at most the first 2KB of base64 image data directly from
+// raw JSON slices without decoding or copying multi-megabyte inline image payloads.
+func base64PrefixFromGJSON(obj gjson.Result) string {
+	var rawField string
+	if obj.Get("type").Str == "image_url" {
+		u := obj.Get("image_url.url")
+		if u.Type != gjson.String {
+			return ""
 		}
+		rawVal := u.Raw
+		if len(rawVal) >= 2 && rawVal[0] == '"' && rawVal[len(rawVal)-1] == '"' {
+			rawVal = rawVal[1 : len(rawVal)-1]
+		}
+		idx := strings.Index(rawVal, "base64,")
+		if idx < 0 {
+			return ""
+		}
+		rawField = rawVal[idx+7:]
+	} else if obj.Get("source.type").Str == "base64" {
+		d := obj.Get("source.data")
+		if d.Type != gjson.String {
+			return ""
+		}
+		rawVal := d.Raw
+		if len(rawVal) >= 2 && rawVal[0] == '"' && rawVal[len(rawVal)-1] == '"' {
+			rawVal = rawVal[1 : len(rawVal)-1]
+		}
+		rawField = rawVal
+	} else {
 		return ""
 	}
-	if src, ok := m["source"].(map[string]any); ok {
-		if st, _ := src["type"].(string); st == "base64" {
-			data, _ := src["data"].(string)
-			return data
-		}
+	// Take a generous prefix before unescaping "\/" so ReadImageSize still receives up to 2048 base64 chars.
+	if len(rawField) > 4096 {
+		rawField = rawField[:4096]
 	}
-	return ""
+	if strings.IndexByte(rawField, '\\') >= 0 {
+		rawField = strings.ReplaceAll(rawField, `\/`, "/")
+	}
+	if len(rawField) > 2048 {
+		rawField = rawField[:2048]
+	}
+	return rawField
 }
 
-func estimateNodeTokens(v any, imageCap int) int {
-	switch x := v.(type) {
-	case string:
-		return countTextTokens(x)
-	case float64, bool:
+func estimateGJSONTokens(v gjson.Result, imageCap int) int {
+	switch v.Type {
+	case gjson.String:
+		return countTextTokens(v.Str)
+	case gjson.Number, gjson.True, gjson.False:
 		return 1
-	case []any:
-		sum := 0
-		for _, elem := range x {
-			sum += estimateNodeTokens(elem, imageCap)
+	case gjson.JSON:
+		if v.IsArray() {
+			sum := 0
+			v.ForEach(func(_, elem gjson.Result) bool {
+				sum += estimateGJSONTokens(elem, imageCap)
+				return true
+			})
+			return sum
 		}
-		return sum
-	case map[string]any:
-		if isImageBlockMap(x) {
-			return EstimateImageTokens(imageBase64FromMap(x), imageCap)
+		if v.IsObject() {
+			if isImageBlockGJSON(v) {
+				return EstimateImageTokens(base64PrefixFromGJSON(v), imageCap)
+			}
+			sum := 0
+			v.ForEach(func(k, val gjson.Result) bool {
+				sum += countTextTokens(k.Str) + estimateGJSONTokens(val, imageCap)
+				return true
+			})
+			return sum
 		}
-		sum := 0
-		for k, val := range x {
-			sum += countTextTokens(k) + estimateNodeTokens(val, imageCap)
-		}
-		return sum
-	default:
-		return 0
 	}
+	return 0
 }
 
-// EstimateClaudeInputTokens structurally estimates input tokens without inflating base64 images.
+// EstimateClaudeInputTokens structurally estimates input tokens without building a full DOM tree
+// or copying multi-megabyte base64 images.
 func EstimateClaudeInputTokens(raw []byte, imageCap int) int {
 	if imageCap <= 0 {
 		imageCap = defaultImageMaxTokens
 	}
-	var root any
-	if json.Unmarshal(raw, &root) != nil {
+	if !gjson.ValidBytes(raw) {
 		return countTextTokens(string(raw))
 	}
-	return estimateNodeTokens(root, imageCap)
+	return estimateGJSONTokens(gjson.ParseBytes(raw), imageCap)
 }
 
 // IsClaudeCompactionRequest detects Claude Code's /compact summarization prompt so context

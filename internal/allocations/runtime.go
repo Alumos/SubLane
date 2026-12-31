@@ -73,6 +73,12 @@ func KeyScheme(ctx context.Context, q *db.Queries, key, user, group, now int64) 
 	return id, err
 }
 func rateFor(rev Revision, model string) (Rate, error) {
+	if rev.rateIndex != nil {
+		if r, ok := rev.rateIndex[model]; ok {
+			return r, nil
+		}
+		return Rate{}, ErrUnpriced
+	}
 	for _, r := range rev.Config.Rates {
 		if r.Model == model {
 			return r, nil

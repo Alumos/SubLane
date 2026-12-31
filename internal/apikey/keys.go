@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -77,11 +78,13 @@ type Filter struct {
 }
 type Principal struct{ KeyID, UserID, GroupID, TenantID int64 }
 type Service struct {
-	vault    *vault.Vault
-	db       *sql.DB
-	queries  *db.Queries
-	tenantID int64
-	now      func() time.Time
+	vault     *vault.Vault
+	db        *sql.DB
+	queries   *db.Queries
+	tenantID  int64
+	now       func() time.Time
+	touchMu   sync.Mutex
+	lastTouch map[int64]int64
 }
 
 func New(connection *sql.DB, cipher *vault.Vault) *Service {
@@ -376,8 +379,27 @@ func (s *Service) Authenticate(ctx context.Context, secret string) (Principal, e
 		}
 		return Principal{}, err
 	}
-	threshold := now - 60
-	// Track usage without writing to SQLite for every request in a burst.
-	err = s.queries.TouchKey(ctx, db.TouchKeyParams{Now: &now, ID: row.ID, Threshold: &threshold})
+	// Coalesce TouchKey writes in memory so bursts do not serialize on SQLite's write gate.
+	s.touchMu.Lock()
+	last, seen := s.lastTouch[row.ID]
+	shouldTouch := !seen || now < last || now-last >= 60
+	if shouldTouch {
+		if s.lastTouch == nil {
+			s.lastTouch = make(map[int64]int64, 64)
+		} else if len(s.lastTouch) >= 4096 {
+			clear(s.lastTouch)
+		}
+		s.lastTouch[row.ID] = now
+	}
+	s.touchMu.Unlock()
+	if shouldTouch {
+		threshold := now - 60
+		err = s.queries.TouchKey(ctx, db.TouchKeyParams{Now: &now, ID: row.ID, Threshold: &threshold})
+		if err != nil {
+			s.touchMu.Lock()
+			delete(s.lastTouch, row.ID)
+			s.touchMu.Unlock()
+		}
+	}
 	return Principal{KeyID: row.ID, UserID: row.UserID, GroupID: row.GroupID, TenantID: s.tenantID}, err
 }

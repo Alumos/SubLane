@@ -29,7 +29,9 @@ func ValidateMessages(raw []byte, maxRequestBody ...int64) error {
 			return ErrInput
 		}
 		var text string
-		var blocks []map[string]json.RawMessage
+		var blocks []struct {
+			Type string `json:"type"`
+		}
 		if len(message.Content) == 0 || string(message.Content) == "null" {
 			return ErrInput
 		}
@@ -40,8 +42,7 @@ func ValidateMessages(raw []byte, maxRequestBody ...int64) error {
 			}
 		}
 		for _, block := range blocks {
-			var kind string
-			if json.Unmarshal(block["type"], &kind) != nil || kind == "" {
+			if block.Type == "" {
 				return ErrInput
 			}
 		}

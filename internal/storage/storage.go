@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	_ "modernc.org/sqlite"
 )
@@ -32,7 +33,53 @@ func Open(ctx context.Context, path string) (*sql.DB, error) {
 	}
 	u := url.URL{Scheme: "file", Path: filepath.ToSlash(abs)}
 	q := u.Query()
-	for _, pragma := range []string{"journal_mode(WAL)", "synchronous(NORMAL)", "foreign_keys(1)", "busy_timeout(5000)", "cache_size(-32768)", "temp_store(MEMORY)"} {
+	for _, pragma := range []string{"journal_mode(WAL)", "synchronous(NORMAL)", "foreign_keys(1)", "busy_timeout(5000)", "cache_size(-8192)", "temp_store(MEMORY)", "mmap_size(134217728)", "journal_size_limit(67108864)"} {
+		q.Add("_pragma", pragma)
+	}
+	u.RawQuery = q.Encode()
+	// Retrieve the registered modernc.org/sqlite driver once without opening a connection.
+	probe, err := sql.Open("sqlite", "")
+	if err != nil {
+		return nil, err
+	}
+	baseDriver := probe.Driver()
+	_ = probe.Close()
+	db := sql.OpenDB(newSQLiteConnector(baseDriver, u.String()))
+	// Run migrations on a single connection so table rebuilds that toggle foreign_keys remain isolated.
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	if err := migrate(ctx, db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("migrate database: %w", err)
+	}
+	_, _ = db.ExecContext(ctx, "PRAGMA optimize")
+	// Enable parallel WAL reads while sqliteConnector serializes writes in-process.
+	poolSize := max(4, min(8, runtime.GOMAXPROCS(0)))
+	db.SetMaxOpenConns(poolSize)
+	db.SetMaxIdleConns(poolSize)
+	return db, nil
+}
+
+// OpenDirect opens a single unwrapped modernc.org/sqlite connection and runs migrations.
+// Backup verification uses it so sqlite.Limit applies to the sole connection directly.
+func OpenDirect(ctx context.Context, path string) (*sql.DB, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(abs), 0700); err != nil {
+		return nil, fmt.Errorf("create data directory: %w", err)
+	}
+	f, err := os.OpenFile(abs, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, fmt.Errorf("create database: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return nil, err
+	}
+	u := url.URL{Scheme: "file", Path: filepath.ToSlash(abs)}
+	q := u.Query()
+	for _, pragma := range []string{"journal_mode(WAL)", "synchronous(NORMAL)", "foreign_keys(1)", "busy_timeout(5000)", "cache_size(-8192)", "temp_store(MEMORY)"} {
 		q.Add("_pragma", pragma)
 	}
 	u.RawQuery = q.Encode()
@@ -40,7 +87,6 @@ func Open(ctx context.Context, path string) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Serialize SQLite writes; no request may hold a transaction during upstream IO.
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 	if err := migrate(ctx, db); err != nil {
