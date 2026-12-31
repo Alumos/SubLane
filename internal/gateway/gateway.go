@@ -233,6 +233,10 @@ func (s *Service) RefreshForImport(ctx context.Context, partial accounts.Credent
 	return s.provider.Refresh(ctx, partial)
 }
 
+func claudeKeySeed(keyID, userID int64) string {
+	return fmt.Sprintf("key:%d:user:%d", keyID, userID)
+}
+
 // CountTokens forwards POST /v1/messages/count_tokens to a healthy Claude account in the caller's
 // pool without creating conversation affinity or charging generation tokens.
 func (s *Service) CountTokens(ctx context.Context, userID, groupID int64, raw []byte, headers http.Header) (*http.Response, error) {
@@ -286,7 +290,15 @@ func (s *Service) CountTokens(ctx context.Context, userID, groupID int64, raw []
 	if providerFilter != "" && providerFilter != "claude" {
 		return nil, upstream.ErrInput
 	}
-	if err := s.AuthorizeModel(ctx, userID, groupID, model); err != nil {
+	policy, err := s.modelPolicy(ctx, userID, groupID)
+	if err != nil {
+		return nil, err
+	}
+	if !policy.AllowsResource("claude", targetModel) {
+		return nil, ErrModelNotAllowed
+	}
+	session, fromMetadata, err := requestSession(headers, input, Messages)
+	if err != nil {
 		return nil, err
 	}
 	s.mu.Lock()
@@ -302,14 +314,6 @@ func (s *Service) CountTokens(ctx context.Context, userID, groupID int64, raw []
 		}
 		s.mu.Unlock()
 	}()
-	if targetModel != model {
-		input["model"], _ = json.Marshal(targetModel)
-		encoded, err := json.Marshal(input)
-		if err != nil {
-			return nil, upstream.ErrInput
-		}
-		raw = encoded
-	}
 	allowed, err := poolAccounts(ctx, s.queries, userID, groupID)
 	if err != nil {
 		return nil, err
@@ -319,6 +323,25 @@ func (s *Service) CountTokens(ctx context.Context, userID, groupID int64, raw []
 		return nil, err
 	}
 	nowUnix := s.now().Unix()
+	hints := requestStickyHints(headers, input, Messages, session, fromMetadata)
+	scope := providerFilter
+	if scope == "" {
+		scope = "auto"
+	}
+	match, err := lookupSession(ctx, s.queries, db.ListSessionAffinitiesParams{UserID: userID, GroupID: groupID, Now: nowUnix}, scope, session, hints, policy.Routing.SessionSticky)
+	if err != nil {
+		return nil, err
+	}
+	// Try the conversation's account first, subject to all normal count checks.
+	if match.binding != nil {
+		for i, row := range rows {
+			if row.ID == match.binding.AccountID {
+				copy(rows[1:i+1], rows[:i])
+				rows[0] = row
+				break
+			}
+		}
+	}
 	var candidate string
 	var egressErr error
 	for _, row := range rows {
@@ -349,6 +372,28 @@ func (s *Service) CountTokens(ctx context.Context, userID, groupID int64, raw []
 		}
 		return nil, ErrNoAccount
 	}
+	var strip map[stateDigest]bool
+	if binding := match.binding; binding != nil {
+		if candidate == binding.AccountID {
+			strip = decodeForeignState(binding.ForeignState)
+		} else {
+			var ok bool
+			strip, _, ok = newQuotaFailover(input, Messages).stateForMove(binding.ForeignState)
+			if !ok {
+				return nil, ErrAffinityUnavailable
+			}
+		}
+	}
+	if targetModel != model || len(strip) > 0 {
+		input["model"], _ = json.Marshal(targetModel)
+		if err := stripForeignState(input, strip); err != nil {
+			return nil, upstream.ErrInput
+		}
+		raw, err = json.Marshal(input)
+		if err != nil {
+			return nil, upstream.ErrInput
+		}
+	}
 	credential, err := s.accounts.Prepare(ctx, candidate, s.provider.Refresh)
 	if err != nil {
 		return nil, err
@@ -361,7 +406,7 @@ func (s *Service) CountTokens(ctx context.Context, userID, groupID int64, raw []
 		}
 	}
 	deviceID, _, _ := s.accounts.ResolveClaudeDeviceID(ctx, credential)
-	keySeed := fmt.Sprintf("user:%d:group:%d", userID, groupID)
+	keySeed := claudeKeySeed(identity.KeyID, userID)
 	sid, _ := upstream.ResolveClaudeSessionID(nil, headers, raw, keySeed, candidate, antiBan.SessionIDTTLSec)
 	countCtx := upstream.WithClaudeExecution(ctx, upstream.ClaudeExecutionOptions{
 		Config:        antiBan,
@@ -502,28 +547,9 @@ func (s *Service) Open(ctx context.Context, userID, groupID int64, raw []byte, h
 	if kind.IsImage() != upstream.IsImageModel(model) {
 		return nil, upstream.ErrInput
 	}
-	session := headers.Get("Session_id")
-	if session == "" {
-		session = headers.Get("X-Opencode-Session")
-	}
-	if session == "" && len(input["prompt_cache_key"]) > 0 {
-		if json.Unmarshal(input["prompt_cache_key"], &session) != nil {
-			return nil, upstream.ErrInput
-		}
-	}
-	fromMetadata := false
-	if kind == Messages && session == "" && len(input["metadata"]) > 0 {
-		var metadata struct {
-			UserID string `json:"user_id"`
-		}
-		if json.Unmarshal(input["metadata"], &metadata) != nil {
-			return nil, upstream.ErrInput
-		}
-		session = metadata.UserID
-		fromMetadata = session != ""
-	}
-	if len(session) > 1024 {
-		return nil, upstream.ErrInput
+	session, fromMetadata, err := requestSession(headers, input, kind)
+	if err != nil {
+		return nil, err
 	}
 	if err := s.AuthorizeModel(ctx, userID, groupID, requestedModel); err != nil {
 		return nil, err
@@ -641,7 +667,7 @@ func (s *Service) Open(ctx context.Context, userID, groupID int64, raw []byte, h
 			}
 		}
 		deviceID, _, _ := s.accounts.ResolveClaudeDeviceID(ctx, credential)
-		keySeed := fmt.Sprintf("key:%d:user:%d", entry.record.KeyID, userID)
+		keySeed := claudeKeySeed(entry.record.KeyID, userID)
 		sid, _ := upstream.ResolveClaudeSessionID(nil, headers, raw, keySeed, id, antiBan.SessionIDTTLSec)
 		upstreamCtx = upstream.WithClaudeExecution(upstreamCtx, upstream.ClaudeExecutionOptions{
 			Config:        antiBan,

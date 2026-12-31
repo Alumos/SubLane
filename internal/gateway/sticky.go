@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+
+	"github.com/murongg/SubLane/internal/upstream"
 )
 
 // stickyHints carries untrusted client conversation metadata. Selection only applies it
@@ -29,9 +31,9 @@ func withStickyHints(ctx context.Context, hints stickyHints) context.Context {
 	return context.WithValue(ctx, stickyKey{}, hints)
 }
 
-func stickyFrom(ctx context.Context) (stickyHints, bool) {
-	hints, ok := ctx.Value(stickyKey{}).(stickyHints)
-	return hints, ok
+func stickyFrom(ctx context.Context) stickyHints {
+	hints, _ := ctx.Value(stickyKey{}).(stickyHints)
+	return hints
 }
 
 const (
@@ -126,6 +128,10 @@ func codexTurns(headers http.Header, input map[string]json.RawMessage) []codexTu
 type sessionText string
 
 func (s *sessionText) UnmarshalJSON(raw []byte) error {
+	return s.decode(raw, false)
+}
+
+func (s *sessionText) decode(raw []byte, claudeSystem bool) error {
 	*s = ""
 	if raw[0] == '"' {
 		var text string
@@ -140,9 +146,13 @@ func (s *sessionText) UnmarshalJSON(raw []byte) error {
 	if json.Unmarshal(raw, &parts) != nil {
 		return nil
 	}
-	for _, part := range parts {
+	for i, part := range parts {
 		var piece string
 		if json.Unmarshal(part.Text, &piece) == nil {
+			// Claude Code's first billing block changes per request, even for identical prompts.
+			if claudeSystem && i == 0 && upstream.IsClaudeAttributionText(piece) {
+				continue
+			}
 			*s += sessionText(piece[:min(100-len(*s), len(piece))])
 			if len(*s) == 100 {
 				break
@@ -199,7 +209,9 @@ func messageSession(input map[string]json.RawMessage, kind Kind) string {
 		}
 	default:
 		var instruction sessionText
-		_ = json.Unmarshal(input["system"], &instruction)
+		if raw := input["system"]; len(raw) > 0 {
+			_ = instruction.decode(raw, kind == Messages)
+		}
 		system = string(instruction)
 		_ = json.Unmarshal(input["messages"], &items)
 		for _, value := range items {
@@ -227,6 +239,33 @@ func messageSession(input map[string]json.RawMessage, kind Kind) string {
 	}
 	_, _ = hash.Write([]byte("usr:" + truncate(user) + "\n"))
 	return fmt.Sprintf("msg:%016x", hash.Sum64())
+}
+
+func requestSession(headers http.Header, input map[string]json.RawMessage, kind Kind) (string, bool, error) {
+	session := headers.Get("Session_id")
+	if session == "" {
+		session = headers.Get("X-Opencode-Session")
+	}
+	if session == "" && len(input["prompt_cache_key"]) > 0 {
+		if json.Unmarshal(input["prompt_cache_key"], &session) != nil {
+			return "", false, upstream.ErrInput
+		}
+	}
+	fromMetadata := false
+	if kind == Messages && session == "" && len(input["metadata"]) > 0 {
+		var metadata struct {
+			UserID string `json:"user_id"`
+		}
+		if json.Unmarshal(input["metadata"], &metadata) != nil {
+			return "", false, upstream.ErrInput
+		}
+		session = metadata.UserID
+		fromMetadata = session != ""
+	}
+	if len(session) > stickyValueLimit {
+		return "", false, upstream.ErrInput
+	}
+	return session, fromMetadata, nil
 }
 
 // requestStickyHints derives session stickiness metadata without trusting it for authorization.

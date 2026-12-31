@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/murongg/SubLane/internal/groups"
@@ -42,6 +43,49 @@ func sessionBinding(ctx context.Context, q *db.Queries, params db.ListSessionAff
 		return &bindings[0], nil
 	}
 	return nil, nil
+}
+
+type sessionMatch struct {
+	session string
+	digest  [32]byte
+	derived bool
+	binding *db.ListSessionAffinitiesRow
+}
+
+// CountTokens reads the same binding as generation, without creating or renewing it.
+func lookupSession(ctx context.Context, q *db.Queries, params db.ListSessionAffinitiesParams, scope, session string, hints stickyHints, sticky bool) (sessionMatch, error) {
+	lookup := func(key string, derived bool) (sessionMatch, error) {
+		match := sessionMatch{session: key, derived: derived}
+		if key == "" {
+			return match, nil
+		}
+		if derived {
+			match.digest = derivedDigest(params.UserID, params.GroupID, key)
+		} else {
+			match.digest = sessionDigest(params.UserID, params.GroupID, key)
+		}
+		params.SessionHash = match.digest[:]
+		binding, err := sessionBinding(ctx, q, params, scope)
+		if derived && errors.Is(err, ErrAffinityUnavailable) {
+			return match, nil
+		}
+		match.binding = binding
+		return match, err
+	}
+	// Existing raw metadata takes precedence, even after opting in to normalization.
+	raw, err := lookup(session, false)
+	if err != nil || raw.binding != nil || hints.Session == "" || session != "" && !hints.Replace {
+		return raw, err
+	}
+	if hints.Derived && !sticky {
+		return raw, nil
+	}
+	normalized, err := lookup(hints.Session, hints.Derived)
+	// A normalized Claude binding survives opt-out until the conversation expires.
+	if err != nil || sticky || normalized.binding != nil {
+		return normalized, err
+	}
+	return raw, nil
 }
 
 type affinityMode uint8
