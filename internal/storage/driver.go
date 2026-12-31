@@ -107,8 +107,22 @@ func (c *cachedConn) Begin() (driver.Tx, error) {
 	return c.BeginTx(context.Background(), driver.TxOptions{})
 }
 
+type readOnlyTxKey struct{}
+
+// WithReadOnlyTx marks a context so storage's WAL driver runs BeginTx without acquiring the
+// process-local write gate, while keeping sql.TxOptions nil for compatibility with drivers
+// (such as test metering wrappers) that do not implement driver.ConnBeginTx.
+func WithReadOnlyTx(ctx context.Context) context.Context {
+	return context.WithValue(ctx, readOnlyTxKey{}, true)
+}
+
+func isReadOnlyTx(ctx context.Context) bool {
+	v, _ := ctx.Value(readOnlyTxKey{}).(bool)
+	return v
+}
+
 func (c *cachedConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
-	holdWrite := !opts.ReadOnly
+	holdWrite := !opts.ReadOnly && !isReadOnlyTx(ctx)
 	if holdWrite {
 		if err := c.acquireWrite(ctx); err != nil {
 			return nil, err

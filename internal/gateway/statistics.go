@@ -11,6 +11,7 @@ import (
 
 	"github.com/murongg/SubLane/internal/accounts"
 	"github.com/murongg/SubLane/internal/apikey"
+	"github.com/murongg/SubLane/internal/storage"
 	"github.com/murongg/SubLane/internal/storage/db"
 	"github.com/murongg/SubLane/internal/timezone"
 )
@@ -92,7 +93,7 @@ func (s *Service) statistics(ctx context.Context, userID, keyID int64, period St
 		legacy = legacy && window[0]%86400 == 0 && window[1]-window[0] == 86400
 	}
 	page := Statistics{TimeZone: location.String(), FromDay: windows[0][0], ToDay: windows[len(windows)-1][1], Days: []Statistic{}, Members: []Statistic{}, Models: []Statistic{}, Groups: []Statistic{}, Accounts: []Statistic{}}
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.db.BeginTx(storage.WithReadOnlyTx(ctx), nil)
 	if err != nil {
 		return page, err
 	}

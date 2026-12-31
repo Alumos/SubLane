@@ -2,7 +2,6 @@ package gateway
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"math"
 	"slices"
@@ -13,6 +12,7 @@ import (
 	"github.com/murongg/SubLane/internal/accounts"
 	"github.com/murongg/SubLane/internal/groups"
 	"github.com/murongg/SubLane/internal/pricing"
+	"github.com/murongg/SubLane/internal/storage"
 	"github.com/murongg/SubLane/internal/storage/db"
 	"github.com/murongg/SubLane/internal/upstream"
 )
@@ -361,7 +361,7 @@ func (s *Service) groupCatalog(ctx context.Context, userID, groupID int64, wait,
 	}
 	// Membership, policy, account status and saved capabilities share one final SQLite snapshot.
 	// No upstream IO runs in this transaction, including when warming raced with a group edit.
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.db.BeginTx(storage.WithReadOnlyTx(ctx), nil)
 	if err != nil {
 		return result, err
 	}

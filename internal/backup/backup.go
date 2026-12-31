@@ -204,7 +204,7 @@ func prepare(ctx context.Context, input, stage, password string) (Info, *sql.DB,
 		return info, nil, ErrInvalid
 	}
 	// Upgrade only the private extracted copy, never the archive or the live database.
-	connection, err := storage.Open(ctx, path)
+	connection, err := storage.OpenDirect(ctx, path)
 	if err != nil {
 		return info, nil, err
 	}

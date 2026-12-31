@@ -22,6 +22,7 @@ import (
 	"github.com/murongg/SubLane/internal/audit"
 	"github.com/murongg/SubLane/internal/groups"
 	"github.com/murongg/SubLane/internal/pricing"
+	"github.com/murongg/SubLane/internal/storage"
 	"github.com/murongg/SubLane/internal/storage/db"
 )
 
@@ -346,7 +347,7 @@ func storedRevision(row db.AllocationRevision) (Revision, error) {
 }
 
 func (s *Service) Schemes(ctx context.Context) ([]Scheme, error) {
-	tx, err := s.conn.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.conn.BeginTx(storage.WithReadOnlyTx(ctx), nil)
 	if err != nil {
 		return nil, err
 	}

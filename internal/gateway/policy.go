@@ -6,6 +6,7 @@ import (
 	"errors"
 
 	"github.com/murongg/SubLane/internal/groups"
+	"github.com/murongg/SubLane/internal/storage"
 	"github.com/murongg/SubLane/internal/storage/db"
 	"github.com/murongg/SubLane/internal/upstream"
 )
@@ -13,7 +14,7 @@ import (
 var ErrModelNotAllowed = errors.New("model_not_allowed")
 
 func (s *Service) modelPolicy(ctx context.Context, userID, groupID int64) (groups.ModelPolicy, error) {
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.db.BeginTx(storage.WithReadOnlyTx(ctx), nil)
 	if err != nil {
 		return groups.ModelPolicy{}, err
 	}
