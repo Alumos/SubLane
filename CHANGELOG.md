@@ -2,6 +2,17 @@
 
 All notable changes are documented here in [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
 
+## [0.22.0-revised.4] - 2026-12-31
+
+### Changed
+
+- Rewrite the English and Chinese READMEs with setup, routing, and upgrade instructions for this fork.
+
+### Fixed
+
+- Use the same session lookup for Claude token counts and message generation, and preserve portable conversation history during account switches (#32).
+- Retry a rejected Claude Messages request once on another eligible account when failover and retries are enabled and output has not started (#33).
+
 ## [0.22.0] - 2026-12-20
 
 ### Added
@@ -392,6 +403,7 @@ All notable changes are documented here in [Keep a Changelog](https://keepachang
 - Distinguish remaining quota with status colors
 - Restore version-gated model discovery
 
+[0.22.0-revised.4]: https://github.com/Alumos/SubLane/compare/v0.22.0-revised.3...v0.22.0-revised.4
 [0.22.0]: https://github.com/murongg/SubLane/compare/v0.21.0...v0.22.0
 [0.21.0]: https://github.com/murongg/SubLane/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/murongg/SubLane/compare/v0.19.2...v0.20.0
