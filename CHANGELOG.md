@@ -2,6 +2,15 @@
 
 All notable changes are documented here in [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
 
+## [0.22.0-revised.5] - 2026-12-31
+
+### Changed
+
+- Optimize SQLite storage with WAL parallel read pooling, per-connection prepared-statement caching, read-only snapshot transactions, and covering partial indexes (`043_perf_indexes_v2.sql`) (#34).
+- Add content-addressed decoding and decryption caches for model catalogs, quota snapshots, allocation revisions, credentials, proxies, pricing lookups, and mihomo nodes; remove per-request `DeleteObsoleteModelRuntime` writes and hoist `allocations.Check` out of candidate selection loops (#34).
+- Cut per-request peak memory and streaming overhead via zero-alloc Claude stego pre-checking, streaming `gjson` token estimation, reduced JSON copies, pooled zero-copy SSE framing, and single-channel stream handoffs (#34).
+- Enable gzip compression for `/api/*` JSON responses, cache serialized `/api/pricing` payloads, pre-compress embedded static assets with content-hash `ETag` (`304`), cache frontend `Intl` formatters, and eliminate `/accounts` refetch storms (#34).
+
 ## [0.22.0-revised.4] - 2026-12-31
 
 ### Changed
@@ -403,6 +412,7 @@ All notable changes are documented here in [Keep a Changelog](https://keepachang
 - Distinguish remaining quota with status colors
 - Restore version-gated model discovery
 
+[0.22.0-revised.5]: https://github.com/Alumos/SubLane/compare/v0.22.0-revised.4...v0.22.0-revised.5
 [0.22.0-revised.4]: https://github.com/Alumos/SubLane/compare/v0.22.0-revised.3...v0.22.0-revised.4
 [0.22.0]: https://github.com/murongg/SubLane/compare/v0.21.0...v0.22.0
 [0.21.0]: https://github.com/murongg/SubLane/compare/v0.20.0...v0.21.0
