@@ -124,7 +124,8 @@ func BuildClaudeAttributionHeader(messages json.RawMessage, version, entrypoint 
 	return b.String()
 }
 
-func isAttributionText(text string) bool {
+// IsClaudeAttributionText identifies the request-specific Claude Code billing block.
+func IsClaudeAttributionText(text string) bool {
 	return strings.HasPrefix(strings.TrimLeft(text, " \t\r\n"), claudeBillingHeaderPrefix)
 }
 
@@ -169,7 +170,7 @@ func ApplyClaudeAttribution(body []byte, version, entrypoint string, inject bool
 	if rawSys, ok := root["system"]; ok && len(rawSys) > 0 && string(rawSys) != "null" {
 		var sysStr string
 		if json.Unmarshal(rawSys, &sysStr) == nil {
-			if isAttributionText(sysStr) {
+			if IsClaudeAttributionText(sysStr) {
 				if updated, changed := replaceCCVersionInHeader(sysStr, version, fp); changed {
 					root["system"], _ = json.Marshal(updated)
 					if out, err := json.Marshal(root); err == nil {
@@ -194,7 +195,7 @@ func ApplyClaudeAttribution(body []byte, version, entrypoint string, inject bool
 		if json.Unmarshal(rawSys, &blocks) == nil {
 			for i := range blocks {
 				var t string
-				if json.Unmarshal(blocks[i]["text"], &t) == nil && isAttributionText(t) {
+				if json.Unmarshal(blocks[i]["text"], &t) == nil && IsClaudeAttributionText(t) {
 					if updated, changed := replaceCCVersionInHeader(t, version, fp); changed {
 						blocks[i]["text"], _ = json.Marshal(updated)
 						root["system"], _ = json.Marshal(blocks)
@@ -223,7 +224,7 @@ func ApplyClaudeAttribution(body []byte, version, entrypoint string, inject bool
 		var single map[string]json.RawMessage
 		if json.Unmarshal(rawSys, &single) == nil && single != nil {
 			var t string
-			if json.Unmarshal(single["text"], &t) == nil && isAttributionText(t) {
+			if json.Unmarshal(single["text"], &t) == nil && IsClaudeAttributionText(t) {
 				if updated, changed := replaceCCVersionInHeader(t, version, fp); changed {
 					single["text"], _ = json.Marshal(updated)
 					root["system"], _ = json.Marshal(single)

@@ -92,6 +92,11 @@ func (item stateItem) encrypted() bool {
 
 func newQuotaFailover(input map[string]json.RawMessage, kind Kind) *quotaFailover {
 	carrier := &quotaFailover{}
+	for _, key := range []string{"previous_response_id", "conversation", "container"} {
+		if value := input[key]; len(value) > 0 && string(value) != "null" && string(value) != `""` {
+			return carrier
+		}
+	}
 	if kind == Messages {
 		// Claude Messages conversations can safely fail over across accounts in the same group;
 		// fingerprint any thinking/redacted_thinking signatures so foreign signatures can be stripped.
@@ -110,6 +115,9 @@ func newQuotaFailover(input map[string]json.RawMessage, kind Kind) *quotaFailove
 					continue
 				}
 				for _, b := range blocks {
+					if b.Type == "compaction" {
+						return carrier
+					}
 					if b.Type == "thinking" && len(b.Signature) > 0 && string(b.Signature) != "null" {
 						if d := fingerprint(b.Signature); !seen[d] {
 							seen[d] = true
@@ -129,11 +137,6 @@ func newQuotaFailover(input map[string]json.RawMessage, kind Kind) *quotaFailove
 	}
 	if kind != Responses && kind != Compact {
 		return carrier
-	}
-	for _, key := range []string{"previous_response_id", "conversation", "container"} {
-		if value := input[key]; len(value) > 0 && string(value) != "null" && string(value) != `""` {
-			return carrier
-		}
 	}
 	var items []stateItem
 	if json.Unmarshal(input["input"], &items) != nil {
@@ -170,11 +173,15 @@ func decodeForeignState(raw []byte) map[stateDigest]bool {
 	return set
 }
 
-// mergeForeignState returns the stored fingerprints plus the request's, or false past the bound.
-func mergeForeignState(stored []byte, present []stateDigest) (map[stateDigest]bool, []byte, bool) {
+// A count on a fallback account needs the same filtering as a conversation move,
+// but only an admitted generation can store the updated fingerprints.
+func (c *quotaFailover) stateForMove(stored []byte) (map[stateDigest]bool, []byte, bool) {
+	if !c.Movable {
+		return nil, nil, false
+	}
 	set := decodeForeignState(stored)
 	encoded := append([]byte(nil), stored[:len(stored)-len(stored)%stateDigestSize]...)
-	for _, digest := range present {
+	for _, digest := range c.Present {
 		if !set[digest] {
 			set[digest] = true
 			encoded = append(encoded, digest[:]...)
@@ -194,9 +201,11 @@ func stripForeignState(input map[string]json.RawMessage, strip map[stateDigest]b
 		var msgs []map[string]json.RawMessage
 		if json.Unmarshal(rawMsgs, &msgs) == nil {
 			changed := false
-			for i := range msgs {
+			turns := msgs[:0]
+			for _, msg := range msgs {
 				var blocks []json.RawMessage
-				if json.Unmarshal(msgs[i]["content"], &blocks) != nil {
+				if json.Unmarshal(msg["content"], &blocks) != nil {
+					turns = append(turns, msg)
 					continue
 				}
 				kept := blocks[:0]
@@ -219,11 +228,19 @@ func stripForeignState(input map[string]json.RawMessage, strip map[stateDigest]b
 					kept = append(kept, raw)
 				}
 				if len(kept) != len(blocks) {
-					msgs[i]["content"], _ = json.Marshal(kept)
+					// A thinking-only assistant turn would become invalid empty content.
+					if len(kept) == 0 {
+						var role string
+						if json.Unmarshal(msg["role"], &role) == nil && role == "assistant" {
+							continue
+						}
+					}
+					msg["content"], _ = json.Marshal(kept)
 				}
+				turns = append(turns, msg)
 			}
 			if changed {
-				input["messages"], _ = json.Marshal(msgs)
+				input["messages"], _ = json.Marshal(turns)
 			}
 		}
 	}

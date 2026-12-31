@@ -18,7 +18,6 @@ func (s *Service) selectAccount(ctx context.Context, userID, groupID int64, sess
 	return s.selectAllocationAccount(ctx, userID, groupID, session, provider, model, kind, 0, pinnedAffinity, "")
 }
 func (s *Service) selectAllocationAccount(ctx context.Context, userID, groupID int64, session, provider, model string, kind Kind, scheme int64, affinity affinityMode, parentThread string) (selected string, digest [32]byte, failure error) {
-	digest = sessionDigest(userID, groupID, session)
 	route, _ := ctx.Value(routeKey{}).(*RouteExplanation)
 	if route == nil {
 		route = &RouteExplanation{}
@@ -40,11 +39,6 @@ func (s *Service) selectAllocationAccount(ctx context.Context, userID, groupID i
 	}
 	if err := s.loadRuntime(ctx); err != nil {
 		return "", digest, err
-	}
-	if session == "" {
-		if _, err := rand.Read(digest[:]); err != nil {
-			return "", digest, err
-		}
 	}
 	// Resolve Claude egress blocks BEFORE opening the SQLite transaction to avoid nested DB
 	// queries deadlocking on single-connection SQLite pools.
@@ -91,57 +85,26 @@ func (s *Service) selectAllocationAccount(ctx context.Context, userID, groupID i
 	if err != nil {
 		return "", digest, err
 	}
-	derived := false
-	if hints, ok := stickyFrom(ctx); ok {
-		sticky := policy.Routing.SessionSticky
-		bindingScope := provider
-		if bindingScope == "" {
-			bindingScope = "auto"
+	scope := provider
+	// Automatic routing needs one binding across providers so a new catalog or cooldown cannot move a conversation.
+	if scope == "" {
+		scope = "auto"
+	}
+	now := s.now().Unix()
+	hints := stickyFrom(ctx)
+	match, err := lookupSession(ctx, q, db.ListSessionAffinitiesParams{UserID: userID, GroupID: groupID, Now: now}, scope, session, hints, policy.Routing.SessionSticky)
+	if err != nil {
+		return "", digest, err
+	}
+	session, digest = match.session, match.digest
+	derived, existing := match.derived, match.binding
+	if session == "" {
+		if _, err := rand.Read(digest[:]); err != nil {
+			return "", digest, err
 		}
-		// bound reports whether a key already owns a binding; ambiguous legacy bindings count as bound.
-		bound := func(hash [32]byte) (bool, error) {
-			binding, err := sessionBinding(ctx, q, db.ListSessionAffinitiesParams{GroupID: groupID, UserID: userID, SessionHash: hash[:], Now: s.now().Unix()}, bindingScope)
-			if errors.Is(err, ErrAffinityUnavailable) {
-				return true, nil
-			}
-			return binding != nil, err
-		}
-		normalize := false
-		switch {
-		case hints.Session == "" || session != "" && !hints.Replace:
-		case hints.Derived:
-			// Preferences are the opt-in feature itself and disappear with the setting.
-			normalize = sticky
-		default:
-			// Explicit Claude conversations keep whichever key already holds their binding, whether the
-			// setting is on or off, so provider-held state never moves when the toggle changes.
-			rawBound := false
-			if session != "" {
-				if rawBound, err = bound(digest); err != nil {
-					return "", digest, err
-				}
-			}
-			if !rawBound {
-				normalizedBound, err := bound(sessionDigest(userID, groupID, hints.Session))
-				if err != nil {
-					return "", digest, err
-				}
-				// The setting only decides whether an unbound conversation creates a normalized binding.
-				normalize = normalizedBound || sticky
-			}
-		}
-		if normalize {
-			session, derived = hints.Session, hints.Derived
-			digest = sessionDigest(userID, groupID, session)
-			if derived {
-				// Preferences live in their own namespace so they can never read or rewrite an explicit binding.
-				digest = derivedDigest(userID, groupID, session)
-			}
-		}
-		// Subagents prefer their parent's resource among admitted candidates, as Codex reviews already do.
-		if sticky && parentThread == "" && hints.Parent != "" && hints.Parent != session {
-			parentThread = hints.Parent
-		}
+	}
+	if policy.Routing.SessionSticky && parentThread == "" && hints.Parent != session {
+		parentThread = hints.Parent
 	}
 	requested := model
 	if provider != "" {
@@ -151,12 +114,6 @@ func (s *Service) selectAllocationAccount(ctx context.Context, userID, groupID i
 		route.Exclusions.Policy = min(maxRouteCount, len(available))
 		return "", digest, ErrModelNotAllowed
 	}
-	scope := provider
-	// Automatic routing needs one binding across providers so a new catalog or cooldown cannot move a conversation.
-	if scope == "" {
-		scope = "auto"
-	}
-	now := s.now().Unix()
 	expires := now + 24*3600
 	if derived {
 		expires = now + derivedAffinitySeconds
@@ -173,22 +130,10 @@ func (s *Service) selectAllocationAccount(ctx context.Context, userID, groupID i
 	var foreignState []byte
 	var failoverFrom error
 	existingAccount := ""
-	if session != "" && derived {
-		// A derived binding is only a preference: unavailable resources fall back to normal scheduling.
-		existing, err := sessionBinding(ctx, q, db.ListSessionAffinitiesParams{GroupID: groupID, UserID: userID, SessionHash: digest[:], Now: now}, scope)
-		if err != nil && !errors.Is(err, ErrAffinityUnavailable) {
-			return "", digest, err
-		}
-		if existing != nil {
+	if existing != nil {
+		if derived {
 			stickyAccount, replacement = existing.AccountID, existing
-		}
-	}
-	if session != "" && !derived {
-		existing, err := sessionBinding(ctx, q, db.ListSessionAffinitiesParams{GroupID: groupID, UserID: userID, SessionHash: digest[:], Now: now}, scope)
-		if err != nil {
-			return "", digest, err
-		}
-		if existing != nil {
+		} else {
 			route.Strategy = "affinity"
 			id := existing.AccountID
 			existingAccount = id
@@ -206,10 +151,10 @@ func (s *Service) selectAllocationAccount(ctx context.Context, userID, groupID i
 			// failover moves an unusable binding when the group allows it and the request carries no
 			// provider-held state; otherwise it returns the cause and the conversation keeps its account.
 			failover := func(cause error) error {
-				if !failoverCause(cause) || !policy.Routing.QuotaFailover || carrier == nil || !carrier.Movable || existing.Provider != scope {
+				if !failoverCause(cause) || !policy.Routing.QuotaFailover || carrier == nil || existing.Provider != scope {
 					return cause
 				}
-				set, encoded, ok := mergeForeignState(existing.ForeignState, carrier.Present)
+				set, encoded, ok := carrier.stateForMove(existing.ForeignState)
 				if !ok {
 					return cause
 				}
@@ -513,9 +458,22 @@ func (s *Service) selectAllocationAccount(ctx context.Context, userID, groupID i
 		route.Strategy = "affinity"
 		route.ParentFallback = false
 	}
-	s.next[cursor] = (s.next[cursor] + 1) % period
+	// A soft preference can also change accounts. Apply the same state isolation on
+	// that move and every subsequent turn, including after process restart.
+	moved := failoverProvider != ""
+	if derived && existing != nil && kind == Messages && carrier != nil {
+		if id == existing.AccountID {
+			carrier.Strip = decodeForeignState(existing.ForeignState)
+		} else {
+			set, encoded, ok := carrier.stateForMove(existing.ForeignState)
+			if !ok || existing.Provider != scope {
+				return existing.AccountID, digest, ErrAffinityUnavailable
+			}
+			carrier.Strip, foreignState, moved = set, encoded, true
+		}
+	}
 	if session != "" {
-		if failoverProvider != "" {
+		if moved {
 			if bindingModel == "" {
 				bindingModel = replacement.Model
 			}
@@ -537,6 +495,7 @@ func (s *Service) selectAllocationAccount(ctx context.Context, userID, groupID i
 	if err := tx.Commit(); err != nil {
 		return "", digest, err
 	}
+	s.next[cursor] = (s.next[cursor] + 1) % period
 	return id, digest, nil
 }
 
