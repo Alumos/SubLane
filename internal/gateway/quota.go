@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"hash/maphash"
 	"math"
+	"sync"
 	"time"
 
 	"github.com/murongg/SubLane/internal/accounts"
@@ -84,13 +86,63 @@ func savedUsage(row db.GetAccountUsageRow) *upstream.Usage {
 	return decodeUsage(row.Snapshot, row.UpdatedAt)
 }
 
+var (
+	usageDecSeed  = maphash.MakeSeed()
+	usageDecMu    sync.RWMutex
+	usageDecCache = make(map[usageDecKey]upstream.Usage, 128)
+)
+
+const maxDecodedUsageCache = 512
+
+type usageDecKey struct {
+	hash      uint64
+	length    int
+	updatedAt int64
+	head      uint64
+	tail      uint64
+}
+
+func makeUsageDecKey(raw []byte, updatedAt int64) usageDecKey {
+	var h maphash.Hash
+	h.SetSeed(usageDecSeed)
+	_, _ = h.Write(raw)
+	var head, tail uint64
+	n := len(raw)
+	for i := 0; i < 8 && i < n; i++ {
+		head = head<<8 | uint64(raw[i])
+	}
+	for i := max(0, n-8); i < n; i++ {
+		tail = tail<<8 | uint64(raw[i])
+	}
+	return usageDecKey{hash: h.Sum64(), length: n, updatedAt: updatedAt, head: head, tail: tail}
+}
+
 func decodeUsage(raw []byte, updatedAt *int64) *upstream.Usage {
-	var value upstream.Usage
 	// A complete Antigravity snapshot can contain 512 limits, including hidden models.
-	if updatedAt == nil || len(raw) > 256<<10 || json.Unmarshal(raw, &value) != nil || value.Limits == nil || value.UpdatedAt != *updatedAt || value.UpdatedAt <= 0 {
+	if updatedAt == nil || len(raw) == 0 || len(raw) > 256<<10 || *updatedAt <= 0 {
 		return nil
 	}
-	return &value
+	key := makeUsageDecKey(raw, *updatedAt)
+	usageDecMu.RLock()
+	if cached, ok := usageDecCache[key]; ok {
+		usageDecMu.RUnlock()
+		copyVal := cached
+		return &copyVal
+	}
+	usageDecMu.RUnlock()
+
+	var value upstream.Usage
+	if json.Unmarshal(raw, &value) != nil || value.Limits == nil || value.UpdatedAt != *updatedAt || value.UpdatedAt <= 0 {
+		return nil
+	}
+	usageDecMu.Lock()
+	if len(usageDecCache) >= maxDecodedUsageCache {
+		clear(usageDecCache)
+	}
+	usageDecCache[key] = value
+	usageDecMu.Unlock()
+	copyVal := value
+	return &copyVal
 }
 
 func (s *Service) accountQuota(ctx context.Context, q *db.Queries, account accounts.Account, model string) (quotaDecision, error) {
@@ -152,6 +204,13 @@ func (s *Service) warmUsage(ctx context.Context, userID, groupID int64, provider
 	}
 	if _, err := poolAccounts(ctx, s.queries, userID, groupID); err != nil {
 		return err
+	}
+	return s.warmUsageAuthorized(ctx, groupID, provider)
+}
+
+func (s *Service) warmUsageAuthorized(ctx context.Context, groupID int64, provider string) error {
+	if provider != "" && !quotaRoutingSupported(provider) {
+		return nil
 	}
 	rows, err := s.queries.ListGroupUsage(ctx, groupID)
 	if err != nil {

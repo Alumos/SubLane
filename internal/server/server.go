@@ -1,15 +1,21 @@
 package server
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"io/fs"
+	"mime"
 	"net/http"
 	"net/netip"
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -160,6 +166,7 @@ func New(o Options) http.Handler {
 	router.Head("/readyz", readiness)
 
 	router.Route("/api", func(api chi.Router) {
+		api.Use(compressJSON())
 		routeErrors(api)
 		// Match api.anthropic.com's unauthenticated startup connection warmup probe byte-for-byte.
 		hello := func(w http.ResponseWriter, r *http.Request) {
@@ -333,8 +340,117 @@ func securityHeadersMiddleware(publicURL string) func(http.Handler) http.Handler
 	}
 }
 
+func compressJSON() func(http.Handler) http.Handler {
+	compressor := middleware.Compress(5, "application/json")
+	return func(next http.Handler) http.Handler {
+		compressed := compressor(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/api/hello" && r.Header.Get("Range") == "" && acceptsGzip(r.Header.Get("Accept-Encoding")) {
+				request := r.Clone(r.Context())
+				request.Header.Set("Accept-Encoding", "gzip")
+				compressed.ServeHTTP(w, request)
+				return
+			}
+			w.Header().Add("Vary", "Accept-Encoding")
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+type cachedAsset struct {
+	raw         []byte
+	gzip        []byte
+	contentType string
+	etag        string
+	size        int64
+	modTime     time.Time
+}
+
+const maxCachedAssetBytes = 4 << 20
+
+func isCompressibleAssetExt(ext string) bool {
+	switch strings.ToLower(ext) {
+	case ".html", ".css", ".js", ".mjs", ".svg", ".json", ".txt", ".xml":
+		return true
+	default:
+		return false
+	}
+}
+
+func etagMatches(header, etag string) bool {
+	if header == "" || etag == "" {
+		return false
+	}
+	if strings.TrimSpace(header) == "*" {
+		return true
+	}
+	for _, candidate := range strings.Split(header, ",") {
+		tag := strings.TrimSpace(candidate)
+		tag = strings.TrimPrefix(tag, "W/")
+		if tag == etag {
+			return true
+		}
+	}
+	return false
+}
+
 func assets(files fs.FS) http.Handler {
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	var (
+		mu    sync.RWMutex
+		cache = make(map[string]*cachedAsset)
+	)
+	load := func(name string, info fs.FileInfo) (*cachedAsset, error) {
+		mu.RLock()
+		if entry, ok := cache[name]; ok && entry.size == info.Size() && entry.modTime.Equal(info.ModTime()) {
+			mu.RUnlock()
+			return entry, nil
+		}
+		mu.RUnlock()
+		if info.Size() > maxCachedAssetBytes {
+			return nil, nil
+		}
+		raw, err := fs.ReadFile(files, name)
+		if err != nil {
+			return nil, err
+		}
+		sum := sha256.Sum256(raw)
+		etag := `"` + hex.EncodeToString(sum[:8]) + `"`
+		ext := path.Ext(name)
+		contentType := mime.TypeByExtension(ext)
+		if contentType == "" {
+			contentType = http.DetectContentType(raw)
+		}
+		var gz []byte
+		if isCompressibleAssetExt(ext) {
+			var buf bytes.Buffer
+			if zw, err := gzip.NewWriterLevel(&buf, 5); err == nil {
+				if _, wErr := zw.Write(raw); wErr == nil && zw.Close() == nil {
+					gz = buf.Bytes()
+				}
+			}
+		}
+		entry := &cachedAsset{
+			raw:         raw,
+			gzip:        gz,
+			contentType: contentType,
+			etag:        etag,
+			size:        info.Size(),
+			modTime:     info.ModTime(),
+		}
+		mu.Lock()
+		if len(cache) >= 256 {
+			clear(cache)
+		}
+		cache[name] = entry
+		mu.Unlock()
+		return entry, nil
+	}
+	fallback := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeFileFS(w, r, files, strings.TrimPrefix(path.Clean(r.URL.Path), "/"))
+	})
+	fallbackCompressed := middleware.Compress(5, "text/html", "text/css", "text/javascript", "application/javascript", "image/svg+xml", "application/json")(fallback)
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if files == nil {
 			writeJSON(w, 503, map[string]string{"error": "frontend_not_built", "message": "Use the Vite development server or make build."})
 			return
@@ -350,24 +466,51 @@ func assets(files fs.FS) http.Handler {
 				return
 			}
 			name = "index.html"
+			info, err = fs.Stat(files, name)
+			if err != nil || info.IsDir() {
+				http.NotFound(w, r)
+				return
+			}
 		}
 		w.Header().Set("Cache-Control", "no-cache")
 		if strings.HasPrefix(name, "assets/") {
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		}
-		http.ServeFileFS(w, r, files, name)
-	})
-	compressed := middleware.Compress(5, "text/html", "text/css", "text/javascript", "application/javascript", "image/svg+xml")(handler)
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Range offsets describe the identity representation; API/SSE routes never enter this handler.
-		if r.Header.Get("Range") == "" && acceptsGzip(r.Header.Get("Accept-Encoding")) {
-			request := r.Clone(r.Context())
-			request.Header.Set("Accept-Encoding", "gzip")
-			compressed.ServeHTTP(w, request)
+		w.Header().Add("Vary", "Accept-Encoding")
+		entry, loadErr := load(name, info)
+		if loadErr != nil {
+			http.NotFound(w, r)
 			return
 		}
-		w.Header().Add("Vary", "Accept-Encoding")
-		handler.ServeHTTP(w, r)
+		if entry == nil {
+			if r.Header.Get("Range") == "" && acceptsGzip(r.Header.Get("Accept-Encoding")) {
+				request := r.Clone(r.Context())
+				request.Header.Set("Accept-Encoding", "gzip")
+				fallbackCompressed.ServeHTTP(w, request)
+				return
+			}
+			http.ServeFileFS(w, r, files, name)
+			return
+		}
+		w.Header().Set("ETag", entry.etag)
+		if r.Header.Get("Range") == "" {
+			if etagMatches(r.Header.Get("If-None-Match"), entry.etag) {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			if len(entry.gzip) > 0 && acceptsGzip(r.Header.Get("Accept-Encoding")) {
+				w.Header().Set("Content-Type", entry.contentType)
+				w.Header().Set("Content-Encoding", "gzip")
+				w.Header().Set("Content-Length", strconv.Itoa(len(entry.gzip)))
+				w.WriteHeader(http.StatusOK)
+				if r.Method != http.MethodHead {
+					_, _ = w.Write(entry.gzip)
+				}
+				return
+			}
+		}
+		w.Header().Set("Content-Type", entry.contentType)
+		http.ServeContent(w, r, name, entry.modTime, bytes.NewReader(entry.raw))
 	})
 }
 

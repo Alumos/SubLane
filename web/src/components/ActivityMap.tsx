@@ -10,6 +10,7 @@ import {
 } from '@/lib/statistics'
 
 import { heatmapTone } from '@/lib/heatmap'
+import { getDateTimeFormat, getNumberFormat } from '@/lib/intl'
 import { HeatmapLegend } from './HeatmapLegend'
 
 function amount(cell: ActivityCell, metric: UsageMetric) {
@@ -31,15 +32,15 @@ export function ActivityMap({
   const [selected, setSelected] = useState<number | null>(null)
   const [focusIndex, setFocusIndex] = useState(0)
   const locale = i18n.resolvedLanguage ?? 'en'
-  const weekdayFormat = new Intl.DateTimeFormat(locale, {
+  const weekdayFormat = getDateTimeFormat(locale, {
     weekday: 'short',
     timeZone: 'UTC',
   })
   const weekdays = Array.from({ length: 7 }, (_, index) =>
     weekdayFormat.format(Date.UTC(2024, 0, 1 + index)),
   )
-  const number = new Intl.NumberFormat(locale)
-  const date = new Intl.DateTimeFormat(locale, {
+  const number = getNumberFormat(locale)
+  const date = getDateTimeFormat(locale, {
     dateStyle: 'medium',
     timeStyle: 'short',
     timeZone,

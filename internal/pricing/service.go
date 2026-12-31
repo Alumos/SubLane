@@ -49,16 +49,27 @@ type Config struct {
 	HTTPClient   *http.Client
 }
 
+type lookupCacheEntry struct {
+	price Price
+	ok    bool
+}
+
+const maxLookupCacheEntries = 4096
+
 type Service struct {
 	mu          sync.RWMutex
 	refreshMu   sync.Mutex
 	prices      map[string]Price
+	lookupMu    sync.RWMutex
+	lookupCache map[string]lookupCacheEntry
+	cachedList  []ModelPrice
 	config      Config
 	client      *http.Client
 	stop        context.CancelFunc
 	done        chan struct{}
 	cacheHash   string
 	updatedAt   int64
+	version     uint64
 	lastRefresh time.Time
 }
 
@@ -194,26 +205,48 @@ var datedSnapshot = regexp.MustCompile(`-[0-9]{4}-[0-9]{2}-[0-9]{2}$`)
 func (s *Service) Lookup(model string) (Price, bool) {
 	model = strings.ToLower(normalizeModel(model))
 	s.mu.RLock()
-	defer s.mu.RUnlock()
 	if price, ok := s.prices[model]; ok {
+		s.mu.RUnlock()
 		return price, true
 	}
 	if trimmed := strings.TrimSuffix(model, "-high"); trimmed != model {
 		if price, ok := s.prices[trimmed]; ok {
+			s.mu.RUnlock()
 			return price, true
 		}
 	}
 	if trimmed := strings.TrimSuffix(model, "-xhigh"); trimmed != model {
 		if price, ok := s.prices[trimmed]; ok {
+			s.mu.RUnlock()
 			return price, true
 		}
 	}
 	if undated := datedSnapshot.ReplaceAllString(model, ""); undated != model {
 		if price, ok := s.prices[undated]; ok {
+			s.mu.RUnlock()
 			return price, true
 		}
 	}
-	return s.family(model)
+	// Check memoized family/miss cache before O(N) full-map family scan.
+	s.lookupMu.RLock()
+	if entry, ok := s.lookupCache[model]; ok {
+		s.lookupMu.RUnlock()
+		s.mu.RUnlock()
+		return entry.price, entry.ok
+	}
+	s.lookupMu.RUnlock()
+
+	price, ok := s.family(model)
+	s.lookupMu.Lock()
+	if s.lookupCache == nil {
+		s.lookupCache = make(map[string]lookupCacheEntry, 256)
+	} else if len(s.lookupCache) >= maxLookupCacheEntries {
+		clear(s.lookupCache)
+	}
+	s.lookupCache[model] = lookupCacheEntry{price: price, ok: ok}
+	s.lookupMu.Unlock()
+	s.mu.RUnlock()
+	return price, ok
 }
 
 func (s *Service) family(model string) (Price, bool) {
@@ -253,13 +286,28 @@ func (s *Service) Resolve(models []string) map[string]Price {
 
 func (s *Service) List() []ModelPrice {
 	s.mu.RLock()
+	if s.cachedList != nil {
+		list := s.cachedList
+		s.mu.RUnlock()
+		return list
+	}
+	ver := s.version
 	prices := make([]ModelPrice, 0, len(s.prices))
 	for model, price := range s.prices {
 		prices = append(prices, ModelPrice{Model: model, Price: price})
 	}
 	s.mu.RUnlock()
 	sort.Slice(prices, func(i, j int) bool { return prices[i].Model < prices[j].Model })
-	return prices
+	s.mu.Lock()
+	if s.version == ver && s.cachedList == nil {
+		s.cachedList = prices
+	}
+	list := prices
+	if s.cachedList != nil {
+		list = s.cachedList
+	}
+	s.mu.Unlock()
+	return list
 }
 
 // UpdatedAt returns the Unix timestamp of the last successful catalog load or remote sync.
@@ -270,6 +318,16 @@ func (s *Service) UpdatedAt() int64 {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.updatedAt
+}
+
+// Version monotonically increments whenever the underlying price table changes.
+func (s *Service) Version() uint64 {
+	if s == nil {
+		return 0
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.version
 }
 
 // RefreshNow triggers an immediate serialized sync against the remote price catalog, with a short
@@ -367,6 +425,11 @@ func (s *Service) refreshLocked(ctx context.Context) error {
 	}
 	s.mu.Lock()
 	s.prices, s.cacheHash, s.updatedAt = parsed, hash, time.Now().Unix()
+	s.version++
+	s.cachedList = nil
+	s.lookupMu.Lock()
+	clear(s.lookupCache)
+	s.lookupMu.Unlock()
 	s.mu.Unlock()
 	return nil
 }

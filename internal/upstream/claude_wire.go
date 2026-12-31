@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/textproto"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -103,7 +104,7 @@ type chunkTracker struct {
 
 func newOrderedRequestConn(conn net.Conn, order []string) net.Conn {
 	ranks := claudeHeaderRank
-	if len(order) > 0 {
+	if len(order) > 0 && !slices.Equal(order, claudeCodeHeaderOrder) {
 		ranks = make(map[string]int, len(order))
 		for i, name := range order {
 			ranks[strings.ToLower(name)] = i

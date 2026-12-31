@@ -191,8 +191,8 @@ func (c *Client) executor(provider string) (core.ProviderExecutor, error) {
 	if err := c.Start(context.Background()); err != nil {
 		return nil, err
 	}
-	c.lifecycleMu.Lock()
-	defer c.lifecycleMu.Unlock()
+	c.lifecycleMu.RLock()
+	defer c.lifecycleMu.RUnlock()
 	if c.closed {
 		return nil, ErrUpstream
 	}

@@ -94,6 +94,18 @@ func (t *proxyTransport) RoundTrip(request *http.Request) (*http.Response, error
 	if address == "" && !fingerprint {
 		return t.base.RoundTrip(request)
 	}
+	key := address
+	if fingerprint {
+		key = "tls|" + address
+	}
+	// Fast path: check cached route before paying url.Parse overhead on every request.
+	t.mu.RLock()
+	entry := t.routes[key]
+	t.mu.RUnlock()
+	if entry != nil {
+		entry.lastUsed.Store(t.clock.Add(1))
+		return entry.transport.RoundTrip(request)
+	}
 	var u *url.URL
 	if address != "" {
 		var err error
@@ -101,17 +113,6 @@ func (t *proxyTransport) RoundTrip(request *http.Request) (*http.Response, error
 		if err != nil || u == nil || u.Host == "" {
 			return nil, ErrUpstream
 		}
-	}
-	key := address
-	if fingerprint {
-		key = "tls|" + address
-	}
-	t.mu.RLock()
-	entry := t.routes[key]
-	t.mu.RUnlock()
-	if entry != nil {
-		entry.lastUsed.Store(t.clock.Add(1))
-		return entry.transport.RoundTrip(request)
 	}
 
 	t.mu.Lock()

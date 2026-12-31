@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -101,14 +102,23 @@ func newQuotaFailover(input map[string]json.RawMessage, kind Kind) *quotaFailove
 		}
 	}
 	if kind == Messages {
+		// Fast path: skip unmarshaling multi-megabyte messages when no compaction/thinking markers exist.
+		rawMessages := input["messages"]
+		if !bytes.Contains(rawMessages, []byte("compaction")) && !bytes.Contains(rawMessages, []byte("thinking")) {
+			carrier.Movable = true
+			return carrier
+		}
 		// Claude Messages conversations can safely fail over across accounts in the same group;
 		// fingerprint any thinking/redacted_thinking signatures so foreign signatures can be stripped.
 		var msgs []struct {
 			Content json.RawMessage `json:"content"`
 		}
-		if json.Unmarshal(input["messages"], &msgs) == nil {
+		if json.Unmarshal(rawMessages, &msgs) == nil {
 			seen := map[stateDigest]bool{}
 			for _, msg := range msgs {
+				if !bytes.Contains(msg.Content, []byte("compaction")) && !bytes.Contains(msg.Content, []byte("thinking")) {
+					continue
+				}
 				var blocks []struct {
 					Type      string          `json:"type"`
 					Signature json.RawMessage `json:"signature"`

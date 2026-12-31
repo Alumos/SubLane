@@ -31,6 +31,18 @@ func (c *Client) versionedClaudeExecutor(ctx context.Context, version string) (c
 	if version == DefaultClaudeVersion {
 		return base, nil
 	}
+	c.lifecycleMu.RLock()
+	if c.closed {
+		c.lifecycleMu.RUnlock()
+		return nil, ErrUpstream
+	}
+	if c.runtime.claudeCachedVersion == version {
+		executor := c.runtime.claudeCachedExecutor
+		c.lifecycleMu.RUnlock()
+		return executor, nil
+	}
+	c.lifecycleMu.RUnlock()
+
 	c.lifecycleMu.Lock()
 	defer c.lifecycleMu.Unlock()
 	if c.closed {

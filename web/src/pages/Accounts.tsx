@@ -24,6 +24,7 @@ import {
   type Account,
   providerLabels,
 } from '@/lib/accounts'
+import { getDateTimeFormat } from '@/lib/intl'
 import { CatalogDialog } from '@/components/CatalogDialog'
 import { AccountUsage } from '@/components/AccountUsage'
 import { AccountResets } from '@/components/AccountResets'
@@ -85,7 +86,7 @@ export function Accounts() {
   const heading = useRef<HTMLHeadingElement>(null)
   const invalidate = async () => {
     await Promise.all([
-      client.invalidateQueries({ queryKey: ['accounts'] }),
+      client.invalidateQueries({ queryKey: ['accounts'], exact: true }),
       client.invalidateQueries({ queryKey: ['proxies'] }),
       client.invalidateQueries({ queryKey: ['groups'] }),
       client.invalidateQueries({ queryKey: ['model-catalog'] }),
@@ -104,10 +105,11 @@ export function Accounts() {
       setVerified({ name: value.account.name, count: value.models.length })
       await invalidate()
     },
-    onError: () => client.invalidateQueries({ queryKey: ['accounts'] }),
+    onError: () =>
+      client.invalidateQueries({ queryKey: ['accounts'], exact: true }),
   })
   const pending = update.isPending || check.isPending
-  const dates = new Intl.DateTimeFormat(i18n.resolvedLanguage ?? 'en', {
+  const dates = getDateTimeFormat(i18n.resolvedLanguage ?? 'en', {
     timeZone,
     dateStyle: 'medium',
     timeStyle: 'short',

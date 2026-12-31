@@ -9,6 +9,7 @@ import { CalendarClock, ChevronDown, LoaderCircle } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { usageOptions } from '@/lib/usage'
 import { runtimeOptions } from '@/lib/runtime'
+import { getDateTimeFormat } from '@/lib/intl'
 import {
   resetOptions,
   resetCardsOptions,
@@ -54,17 +55,26 @@ export function AccountResets({
   const confirmedAt = query.data?.history.find(
     (run) => run.outcome === 'success',
   )?.started_at
+  const seenInitial = useRef(false)
+  const lastConfirmedAt = useRef<number | undefined>(undefined)
   useEffect(() => {
-    if (!confirmedAt) return
+    if (!query.isSuccess) return
+    if (!seenInitial.current) {
+      seenInitial.current = true
+      lastConfirmedAt.current = confirmedAt
+      return
+    }
+    if (!confirmedAt || confirmedAt === lastConfirmedAt.current) return
+    lastConfirmedAt.current = confirmedAt
     // Background redemptions must refresh an already-open usage card too.
     refreshAccountUsage(client, id).catch(() =>
       console.error('Could not refresh account usage after reset'),
     )
-  }, [client, id, confirmedAt])
+  }, [client, id, query.isSuccess, confirmedAt])
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const heading = useRef<HTMLHeadingElement>(null)
-  const dates = new Intl.DateTimeFormat(i18n.resolvedLanguage ?? 'en', {
+  const dates = getDateTimeFormat(i18n.resolvedLanguage ?? 'en', {
     dateStyle: 'medium',
     timeStyle: 'short',
     timeZone: query.data?.time_zone ?? 'UTC',

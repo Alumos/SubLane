@@ -14,6 +14,7 @@ import {
   type Statistic,
   type UsageMetric,
 } from '@/lib/statistics'
+import { getDateTimeFormat, getNumberFormat } from '@/lib/intl'
 
 const value = metricValue
 const partial = metricPartial
@@ -32,7 +33,7 @@ export function UsageChart({
   timeZone?: string
 }) {
   const { t, i18n } = useTranslation()
-  const numbers = new Intl.NumberFormat(i18n.resolvedLanguage ?? 'en')
+  const numbers = getNumberFormat(i18n.resolvedLanguage ?? 'en')
   if (!rows.length)
     return (
       <p className="py-12 text-center text-sm text-muted-foreground">
@@ -142,17 +143,17 @@ function DailyChart({
     return () => observer.disconnect()
   }, [])
   const locale = i18n.resolvedLanguage ?? 'en'
-  const numbers = new Intl.NumberFormat(locale)
-  const compact = new Intl.NumberFormat(locale, {
+  const numbers = getNumberFormat(locale)
+  const compact = getNumberFormat(locale, {
     notation: 'compact',
     maximumFractionDigits: 1,
   })
-  const dates = new Intl.DateTimeFormat(locale, {
+  const dates = getDateTimeFormat(locale, {
     month: 'short',
     day: 'numeric',
     timeZone,
   })
-  const fullDates = new Intl.DateTimeFormat(locale, {
+  const fullDates = getDateTimeFormat(locale, {
     dateStyle: 'medium',
     timeZone,
   })

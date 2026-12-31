@@ -7,6 +7,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"hash/maphash"
+	"maps"
 	"strings"
 	"sync"
 	"time"
@@ -68,6 +70,35 @@ type Service struct {
 	antiBanMu     sync.RWMutex
 	antiBanLoaded bool
 	antiBanCache  ClaudeAntiBanConfig
+
+	// Ciphertext-verified decryption caches eliminate redundant AES-GCM open + JSON/JWT/proxy
+	// parsing on hot paths while remaining automatically consistent if rows change externally.
+	decMu      sync.RWMutex
+	credCache  map[string]cachedCredential
+	proxyCache map[string]cachedProxy
+}
+
+type cachedCredential struct {
+	hash      uint64
+	length    int
+	provider  string
+	accountID string
+	cred      Credential
+}
+
+type cachedProxy struct {
+	hash   uint64
+	length int
+	raw    string
+}
+
+var accountCipherHashSeed = maphash.MakeSeed()
+
+func hashCiphertext(data []byte) uint64 {
+	var h maphash.Hash
+	h.SetSeed(accountCipherHashSeed)
+	_, _ = h.Write(data)
+	return h.Sum64()
 }
 
 var (
@@ -539,6 +570,19 @@ func (s *Service) Get(ctx context.Context, id string) (Account, error) {
 }
 
 func (s *Service) decrypt(row db.Account) (Credential, error) {
+	if len(row.Credential) > 0 {
+		h := hashCiphertext(row.Credential)
+		s.decMu.RLock()
+		if entry, ok := s.credCache[row.ID]; ok && entry.hash == h && entry.length == len(row.Credential) && entry.provider == row.Provider && entry.accountID == row.AccountID {
+			s.decMu.RUnlock()
+			cred := entry.cred
+			if cred.Metadata != nil {
+				cred.Metadata = maps.Clone(cred.Metadata)
+			}
+			return cred, nil
+		}
+		s.decMu.RUnlock()
+	}
 	plaintext, err := s.vault.Open(row.ID, row.Credential)
 	if err != nil {
 		return Credential{}, err
@@ -550,6 +594,26 @@ func (s *Service) decrypt(row db.Account) (Credential, error) {
 	// Older rows contain the workspace ID; credential rotation upgrades only the deduplication key.
 	if row.AccountID != credential.identity() && row.AccountID != credential.AccountID {
 		return Credential{}, vault.ErrDecrypt
+	}
+	if len(row.Credential) > 0 {
+		cached := credential
+		if cached.Metadata != nil {
+			cached.Metadata = maps.Clone(cached.Metadata)
+		}
+		s.decMu.Lock()
+		if s.credCache == nil {
+			s.credCache = make(map[string]cachedCredential, 32)
+		} else if len(s.credCache) >= 512 {
+			clear(s.credCache)
+		}
+		s.credCache[row.ID] = cachedCredential{
+			hash:      hashCiphertext(row.Credential),
+			length:    len(row.Credential),
+			provider:  row.Provider,
+			accountID: row.AccountID,
+			cred:      cached,
+		}
+		s.decMu.Unlock()
 	}
 	return credential, nil
 }

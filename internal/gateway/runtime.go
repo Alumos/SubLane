@@ -47,13 +47,15 @@ type Runtime struct {
 
 // Caller holds s.mu. Cached state keeps a failed persistence attempt from reopening a cooling account.
 func (s *Service) loadRuntime(ctx context.Context) error {
-	_, err := s.loadRuntimeRows(ctx)
+	_, err := s.loadRuntimeRows(ctx, false)
 	return err
 }
 
-func (s *Service) loadRuntimeRows(ctx context.Context) ([]db.ListAccountRuntimeRow, error) {
-	if err := s.queries.DeleteObsoleteModelRuntime(ctx, db.DeleteObsoleteModelRuntimeParams{WorkspaceID: s.tenantID, Now: s.now().Unix()}); err != nil {
-		return nil, err
+func (s *Service) loadRuntimeRows(ctx context.Context, pruneObsolete bool) ([]db.ListAccountRuntimeRow, error) {
+	if pruneObsolete {
+		if err := s.queries.DeleteObsoleteModelRuntime(ctx, db.DeleteObsoleteModelRuntimeParams{WorkspaceID: s.tenantID, Now: s.now().Unix()}); err != nil {
+			return nil, err
+		}
 	}
 	rows, err := s.queries.ListAccountRuntime(ctx, s.tenantID)
 	if err != nil {
@@ -102,7 +104,7 @@ func (s *Service) Runtime(ctx context.Context) ([]Runtime, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rows, err := s.loadRuntimeRows(ctx)
+	rows, err := s.loadRuntimeRows(ctx, true)
 	if err != nil {
 		return nil, err
 	}

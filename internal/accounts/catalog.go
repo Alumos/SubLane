@@ -5,16 +5,72 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"regexp"
+	"hash/maphash"
 	"slices"
 	"sort"
+	"sync"
 
 	"github.com/murongg/SubLane/internal/storage/db"
 )
 
 var ErrCatalogChanged = errors.New("account_catalog_changed")
 
-var catalogModelID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:/()+-]{0,127}$`)
+// validCatalogModelID matches ^[a-zA-Z0-9][a-zA-Z0-9._:/()+-]{0,127}$ without regexp overhead.
+func validCatalogModelID(id string) bool {
+	if len(id) == 0 || len(id) > 128 {
+		return false
+	}
+	c0 := id[0]
+	if !((c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z') || (c0 >= '0' && c0 <= '9')) {
+		return false
+	}
+	for i := 1; i < len(id); i++ {
+		c := id[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
+			continue
+		}
+		switch c {
+		case '.', '_', ':', '/', '(', ')', '+', '-':
+			continue
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// Content-addressed decoded catalog cache eliminates repeated 512 KiB JSON unmarshals and
+// O(M log M) normalization on every gateway admission while staying immune to cross-instance writes.
+var (
+	catalogHashSeed = maphash.MakeSeed()
+	catalogDecMu    sync.RWMutex
+	catalogDecCache = make(map[catalogDecKey]Catalog, 128)
+)
+
+const maxDecodedCatalogCache = 512
+
+type catalogDecKey struct {
+	hash     uint64
+	length   int
+	revision int64
+	head     uint64
+	tail     uint64
+}
+
+func makeCatalogDecKey(raw []byte, revision int64) catalogDecKey {
+	var h maphash.Hash
+	h.SetSeed(catalogHashSeed)
+	_, _ = h.Write(raw)
+	var head, tail uint64
+	n := len(raw)
+	for i := 0; i < 8 && i < n; i++ {
+		head = head<<8 | uint64(raw[i])
+	}
+	for i := max(0, n-8); i < n; i++ {
+		tail = tail<<8 | uint64(raw[i])
+	}
+	return catalogDecKey{hash: h.Sum64(), length: n, revision: revision, head: head, tail: tail}
+}
 
 // UpdatedAt zero means unknown; an observed empty list is a known catalog.
 type Catalog struct {
@@ -28,7 +84,20 @@ type Catalog struct {
 
 // Visibility controls discovery lists, never the persisted set of callable models.
 func (c Catalog) VisibleModels() []string {
-	return slices.DeleteFunc(slices.Clone(c.Models), func(model string) bool { return slices.Contains(c.HiddenModels, model) })
+	if len(c.HiddenModels) == 0 {
+		return slices.Clone(c.Models)
+	}
+	hidden := make(map[string]struct{}, len(c.HiddenModels))
+	for _, m := range c.HiddenModels {
+		hidden[m] = struct{}{}
+	}
+	out := make([]string, 0, len(c.Models))
+	for _, m := range c.Models {
+		if _, skip := hidden[m]; !skip {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 func (s *Service) Catalog(ctx context.Context, id string) (Catalog, error) {
@@ -46,57 +115,81 @@ func (s *Service) Catalog(ctx context.Context, id string) (Catalog, error) {
 }
 
 func DecodeCatalog(raw []byte, revision int64) (Catalog, error) {
-	value := Catalog{Models: []string{}, Revision: revision}
 	if len(raw) == 0 {
-		return value, nil
+		return Catalog{Models: []string{}, Revision: revision}, nil
 	}
 	// The snapshot includes bounded optional metadata for up to 512 models.
-	if len(raw) > 512<<10 || json.Unmarshal(raw, &value) != nil || value.UpdatedAt <= 0 || value.Models == nil || len(value.Source) > 64 {
+	if len(raw) > 512<<10 {
 		return Catalog{}, ErrInput
 	}
-	models, err := normalizedCatalog(value.Models)
+	key := makeCatalogDecKey(raw, revision)
+	catalogDecMu.RLock()
+	if cached, ok := catalogDecCache[key]; ok {
+		catalogDecMu.RUnlock()
+		return cached, nil
+	}
+	catalogDecMu.RUnlock()
+
+	value := Catalog{Models: []string{}, Revision: revision}
+	if json.Unmarshal(raw, &value) != nil || value.UpdatedAt <= 0 || value.Models == nil || len(value.Source) > 64 {
+		return Catalog{}, ErrInput
+	}
+	models, modelSet, err := normalizedCatalog(value.Models)
 	if err != nil {
 		return Catalog{}, err
 	}
 	value.Models = models
-	value.HiddenModels, err = normalizedHiddenModels(models, value.HiddenModels)
+	value.HiddenModels, err = normalizedHiddenModels(modelSet, value.HiddenModels)
 	if err != nil {
 		return Catalog{}, err
 	}
-	value.Capabilities, err = normalizedCapabilities(models, value.Capabilities)
-	return value, err
+	value.Capabilities, err = normalizedCapabilities(modelSet, value.Capabilities)
+	if err != nil {
+		return Catalog{}, err
+	}
+
+	catalogDecMu.Lock()
+	if len(catalogDecCache) >= maxDecodedCatalogCache {
+		clear(catalogDecCache)
+	}
+	catalogDecCache[key] = value
+	catalogDecMu.Unlock()
+	return value, nil
 }
 
-func normalizedHiddenModels(models, hidden []string) ([]string, error) {
-	hidden, err := normalizedCatalog(hidden)
+func normalizedHiddenModels(modelSet map[string]struct{}, hidden []string) ([]string, error) {
+	if len(hidden) == 0 {
+		return []string{}, nil
+	}
+	hidden, _, err := normalizedCatalog(hidden)
 	if err != nil {
 		return nil, err
 	}
 	for _, model := range hidden {
-		if !slices.Contains(models, model) {
+		if _, ok := modelSet[model]; !ok {
 			return nil, ErrInput
 		}
 	}
 	return hidden, nil
 }
 
-func normalizedCatalog(models []string) ([]string, error) {
+func normalizedCatalog(models []string) ([]string, map[string]struct{}, error) {
 	if len(models) > 512 {
-		return nil, ErrInput
+		return nil, nil, ErrInput
 	}
-	seen := make(map[string]bool, len(models))
+	seen := make(map[string]struct{}, len(models))
 	result := make([]string, 0, len(models))
 	for _, id := range models {
-		if !catalogModelID.MatchString(id) {
-			return nil, ErrInput
+		if !validCatalogModelID(id) {
+			return nil, nil, ErrInput
 		}
-		if !seen[id] {
-			seen[id] = true
+		if _, dup := seen[id]; !dup {
+			seen[id] = struct{}{}
 			result = append(result, id)
 		}
 	}
 	sort.Strings(result)
-	return result, nil
+	return result, seen, nil
 }
 
 func (s *Service) SaveCatalog(ctx context.Context, id string, revision int64, models []string, observedAt int64, source string, hiddenModels ...string) error {
@@ -110,16 +203,16 @@ func (s *Service) SaveCatalogSnapshot(ctx context.Context, id string, revision i
 	if snapshot.UpdatedAt <= 0 || len(snapshot.Source) > 64 {
 		return ErrInput
 	}
-	models, err := normalizedCatalog(snapshot.Models)
+	models, modelSet, err := normalizedCatalog(snapshot.Models)
 	if err != nil {
 		return err
 	}
 	snapshot.Models = models
-	snapshot.HiddenModels, err = normalizedHiddenModels(models, snapshot.HiddenModels)
+	snapshot.HiddenModels, err = normalizedHiddenModels(modelSet, snapshot.HiddenModels)
 	if err != nil {
 		return err
 	}
-	snapshot.Capabilities, err = normalizedCapabilities(models, snapshot.Capabilities)
+	snapshot.Capabilities, err = normalizedCapabilities(modelSet, snapshot.Capabilities)
 	if err != nil {
 		return err
 	}

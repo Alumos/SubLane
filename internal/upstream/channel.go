@@ -46,13 +46,37 @@ type channelTransport struct {
 	base       http.RoundTripper
 	credential accounts.Credential
 	session    string
+	baseURL    *url.URL
+	modelsPath string
+	parseErr   error
+}
+
+func newChannelTransport(base http.RoundTripper, credential accounts.Credential, session string) *channelTransport {
+	baseURL, err := url.Parse(credential.BaseURL)
+	modelsPath := ""
+	if modelsURL, mErr := url.Parse(channelModelsURL(credential)); mErr == nil && modelsURL != nil {
+		modelsPath = modelsURL.Path
+	}
+	return &channelTransport{
+		base:       base,
+		credential: credential,
+		session:    session,
+		baseURL:    baseURL,
+		modelsPath: modelsPath,
+		parseErr:   err,
+	}
 }
 
 func (t *channelTransport) RoundTrip(request *http.Request) (*http.Response, error) {
-	base, err := url.Parse(t.credential.BaseURL)
-	models, _ := url.Parse(channelModelsURL(t.credential))
-	if err != nil || request.URL.Path != path.Clean(request.URL.Path) || request.URL.Scheme != base.Scheme || request.URL.Host != base.Host ||
-		!strings.HasPrefix(request.URL.Path, base.Path+"/") && request.URL.Path != models.Path {
+	baseURL, modelsPath, parseErr := t.baseURL, t.modelsPath, t.parseErr
+	if baseURL == nil && parseErr == nil {
+		baseURL, parseErr = url.Parse(t.credential.BaseURL)
+		if modelsURL, mErr := url.Parse(channelModelsURL(t.credential)); mErr == nil && modelsURL != nil {
+			modelsPath = modelsURL.Path
+		}
+	}
+	if parseErr != nil || baseURL == nil || request.URL.Path != path.Clean(request.URL.Path) || request.URL.Scheme != baseURL.Scheme || request.URL.Host != baseURL.Host ||
+		!strings.HasPrefix(request.URL.Path, baseURL.Path+"/") && request.URL.Path != modelsPath {
 		return nil, ErrUpstream
 	}
 	request = request.Clone(request.Context())
@@ -85,18 +109,31 @@ func (t *channelTransport) RoundTrip(request *http.Request) (*http.Response, err
 	return t.base.RoundTrip(request)
 }
 
+func validChannelSession(value string) bool {
+	return value != "" && len(value) <= 1024 && strings.IndexFunc(value, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) < 0
+}
+
 func channelSession(headers http.Header, body []byte) string {
-	// Gateway Session_id is already scoped to the member and group. Prefer it over raw client identifiers.
+	// Gateway Session_id is already scoped to the member and group. Prefer it over raw client
+	// identifiers and avoid unmarshaling multi-megabyte request bodies when headers already carry one.
+	if value := headers.Get("Session_id"); validChannelSession(value) {
+		return value
+	}
+	if value := headers.Get("X-Opencode-Session"); validChannelSession(value) {
+		return value
+	}
 	var payload struct {
 		CacheKey string `json:"prompt_cache_key"`
 		Metadata struct {
 			UserID string `json:"user_id"`
 		} `json:"metadata"`
 	}
-	_ = json.Unmarshal(body, &payload)
-	for _, value := range []string{headers.Get("Session_id"), headers.Get("X-Opencode-Session"), payload.CacheKey, payload.Metadata.UserID} {
-		if value != "" && len(value) <= 1024 && strings.IndexFunc(value, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) < 0 {
-			return value
+	if len(body) > 0 && json.Unmarshal(body, &payload) == nil {
+		if validChannelSession(payload.CacheKey) {
+			return payload.CacheKey
+		}
+		if validChannelSession(payload.Metadata.UserID) {
+			return payload.Metadata.UserID
 		}
 	}
 	// Stateless calls and management probes must not share one upstream conversation.
@@ -106,7 +143,7 @@ func channelSession(headers http.Header, body []byte) string {
 func (c *Client) executionTransport(credential accounts.Credential, headers http.Header, body []byte) *engineTransport {
 	var base http.RoundTripper = &boundTransport{base: c.inference.Transport, address: credential.ProxyURL, fingerprint: usesTLSFingerprint(credential)}
 	if credential.Kind() == "openai" {
-		base = &channelTransport{base: base, credential: credential, session: channelSession(headers, body)}
+		base = newChannelTransport(base, credential, channelSession(headers, body))
 	}
 	return &engineTransport{base: base, codexVersion: c.codexVersion(), codexPlatform: credential.Profile.Platform, claudeProfile: credential.Profile, grokVersion: c.currentGrokVersion(), provider: credential.Kind()}
 }

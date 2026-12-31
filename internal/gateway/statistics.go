@@ -92,7 +92,7 @@ func (s *Service) statistics(ctx context.Context, userID, keyID int64, period St
 		legacy = legacy && window[0]%86400 == 0 && window[1]-window[0] == 86400
 	}
 	page := Statistics{TimeZone: location.String(), FromDay: windows[0][0], ToDay: windows[len(windows)-1][1], Days: []Statistic{}, Members: []Statistic{}, Models: []Statistic{}, Groups: []Statistic{}, Accounts: []Statistic{}}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return page, err
 	}

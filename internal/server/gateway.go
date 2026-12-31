@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -23,6 +24,7 @@ import (
 	"github.com/murongg/SubLane/internal/gateway"
 	"github.com/murongg/SubLane/internal/groups"
 	"github.com/murongg/SubLane/internal/upstream"
+	"github.com/tidwall/gjson"
 )
 
 type keyPrincipalKey struct{}
@@ -188,7 +190,7 @@ func (h *keyHTTP) proxy(w http.ResponseWriter, r *http.Request, kind gateway.Kin
 	defer body.release()
 	var raw []byte
 	if err = body.reserve(r.ContentLength); err == nil {
-		raw, err = readRequestBody(controller, body)
+		raw, err = readRequestBodySized(controller, body, r.ContentLength, limit)
 	}
 	if errors.Is(err, gateway.ErrBusy) {
 		recordRejection("gateway_busy")
@@ -254,25 +256,30 @@ func (h *keyHTTP) proxy(w http.ResponseWriter, r *http.Request, kind gateway.Kin
 		fail(w, err)
 		return
 	}
-	if json.Unmarshal(raw, &flags) != nil {
-		logGatewayRejection(r.Context(), "http", "request_flags", upstream.ErrInput)
-		recordRejection("invalid_request")
-		fail(w, upstream.ErrInput)
-		return
-	}
-	if (kind == gateway.Compact || kind.IsImage()) && flags.Stream {
-		logGatewayRejection(r.Context(), "http", "compact_stream", upstream.ErrInput)
-		recordRejection("invalid_request")
-		fail(w, upstream.ErrInput)
-		return
-	}
 	if kind.IsGemini() {
 		flags.Stream = kind == gateway.GeminiStream
+	} else {
+		if json.Unmarshal(raw, &flags) != nil {
+			logGatewayRejection(r.Context(), "http", "request_flags", upstream.ErrInput)
+			recordRejection("invalid_request")
+			fail(w, upstream.ErrInput)
+			return
+		}
+		if (kind == gateway.Compact || kind.IsImage()) && flags.Stream {
+			logGatewayRejection(r.Context(), "http", "compact_stream", upstream.ErrInput)
+			recordRejection("invalid_request")
+			fail(w, upstream.ErrInput)
+			return
+		}
 	}
 	policy := h.gateway.Policy()
 	ctx, cancel := context.WithTimeout(r.Context(), policy.RequestTimeout)
 	defer cancel()
 	result, err := h.gateway.Open(ctx, principal.UserID, principal.GroupID, raw, r.Header, kind)
+	// Drop the request buffer reference immediately after upstream dispatch so GC can reclaim
+	// multi-megabyte payloads during slow streams while defer body.release() keeps the upload
+	// budget reserved until stream closure as required by admission accounting.
+	raw = nil
 	if err != nil {
 		fail(w, err)
 		return
@@ -402,23 +409,46 @@ func writeRawJSON(w http.ResponseWriter, data []byte) {
 	_, _ = w.Write(data)
 }
 
+var sseBufPool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 1024))
+	},
+}
+
+const maxPooledSSEBuf = 64 << 10
+
+func putSSEBuf(buf *bytes.Buffer) {
+	if buf.Cap() <= maxPooledSSEBuf {
+		buf.Reset()
+		sseBufPool.Put(buf)
+	}
+}
+
 func writeSSE(w io.Writer, data []byte, named bool) error {
 	// Native upstream events may contain multi-line JSON; keep the SSE data field on one line.
-	var compact bytes.Buffer
-	if json.Compact(&compact, data) == nil {
-		data = compact.Bytes()
+	var compactBuf *bytes.Buffer
+	if bytes.IndexByte(data, '\n') >= 0 || bytes.IndexByte(data, '\r') >= 0 {
+		compactBuf = sseBufPool.Get().(*bytes.Buffer)
+		compactBuf.Reset()
+		if json.Compact(compactBuf, data) == nil {
+			data = compactBuf.Bytes()
+		}
+		defer putSSEBuf(compactBuf)
 	}
+	frame := sseBufPool.Get().(*bytes.Buffer)
+	frame.Reset()
+	defer putSSEBuf(frame)
 	if named {
-		var event struct {
-			Type string `json:"type"`
-		}
-		if json.Unmarshal(data, &event) == nil && event.Type != "" && len(event.Type) < 100 && strings.IndexFunc(event.Type, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) }) < 0 {
-			if _, err := io.WriteString(w, "event: "+event.Type+"\n"); err != nil {
-				return err
-			}
+		if t := gjson.GetBytes(data, "type"); t.Type == gjson.String && t.Str != "" && len(t.Str) < 100 && strings.IndexFunc(t.Str, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) }) < 0 {
+			frame.WriteString("event: ")
+			frame.WriteString(t.Str)
+			frame.WriteByte('\n')
 		}
 	}
-	_, err := io.WriteString(w, "data: "+string(data)+"\n\n")
+	frame.WriteString("data: ")
+	frame.Write(data)
+	frame.WriteString("\n\n")
+	_, err := w.Write(frame.Bytes())
 	return err
 }
 

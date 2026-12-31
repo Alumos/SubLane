@@ -14,6 +14,7 @@ import {
 import { authKey, type AuthState } from '@/lib/auth'
 import { availabilityReasons } from '@/lib/availability'
 import { accountErrorKey } from '@/lib/accounts'
+import { getDateTimeFormat, getNumberFormat } from '@/lib/intl'
 import { useAdminMutation } from '@/hooks/use-admin-mutation'
 import { Button } from './ui/Button'
 import { Input } from './ui/Input'
@@ -330,7 +331,7 @@ function CatalogContent({
           {Boolean(data?.updated_at) && (
             <p className="text-xs text-muted-foreground">
               {t('catalogUpdated', {
-                time: new Intl.DateTimeFormat(i18n.resolvedLanguage ?? 'en', {
+                time: getDateTimeFormat(i18n.resolvedLanguage ?? 'en', {
                   timeZone,
                   dateStyle: 'short',
                   timeStyle: 'short',
@@ -360,16 +361,16 @@ function CapabilityDetails({
   price?: CatalogModelPrice
 }) {
   const { t, i18n } = useTranslation()
+  const locale = i18n.resolvedLanguage ?? 'en'
   const unknown = t('catalogUnknown')
+  const numberFormat = getNumberFormat(locale)
   const tokens = (value?: number) =>
-    value === undefined
-      ? unknown
-      : new Intl.NumberFormat(i18n.resolvedLanguage ?? 'en').format(value)
+    value === undefined ? unknown : numberFormat.format(value)
   const support = (value?: boolean) =>
     value === undefined
       ? unknown
       : t(value ? 'catalogSupported' : 'catalogUnsupported')
-  const dollars = new Intl.NumberFormat(i18n.resolvedLanguage ?? 'en', {
+  const dollars = getNumberFormat(locale, {
     style: 'currency',
     currency: 'USD',
     currencyDisplay: 'narrowSymbol',

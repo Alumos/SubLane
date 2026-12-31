@@ -1,6 +1,7 @@
 import { queryOptions, type QueryClient } from '@tanstack/react-query'
 import { z } from 'zod'
 import { authKey, type AuthState } from './auth'
+import { getNumberFormat } from './intl'
 import { request } from './request'
 
 const rate = z.number().int().nonnegative().max(1_000_000_000_000)
@@ -25,6 +26,7 @@ export function pricingOptions(client: QueryClient) {
   return queryOptions({
     queryKey: ['pricing', userID],
     queryFn: ({ signal }) => request('/api/pricing', catalogSchema, { signal }),
+    staleTime: 5 * 60_000,
     enabled: () =>
       userID > 0 &&
       client.getQueryData<AuthState>(authKey)?.user?.id === userID,
@@ -42,7 +44,7 @@ export function formatMicroUSD(microUSD: number, locale = 'en') {
   const usd = microUSD / 1_000_000
   const maxDecimals = usd > 0 && usd < 0.01 ? 6 : usd < 1 ? 4 : 2
   const minDecimals = usd === 0 || usd >= 0.01 ? 2 : 2
-  return new Intl.NumberFormat(locale, {
+  return getNumberFormat(locale, {
     style: 'currency',
     currency: 'USD',
     currencyDisplay: 'narrowSymbol',

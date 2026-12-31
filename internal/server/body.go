@@ -98,9 +98,50 @@ func (r *uploadReader) Read(p []byte) (int, error) {
 }
 
 func readRequestBody(controller *http.ResponseController, body io.Reader) ([]byte, error) {
+	return readRequestBodySized(controller, body, -1, 0)
+}
+
+func readRequestBodySized(controller *http.ResponseController, body io.Reader, contentLength, limit int64) ([]byte, error) {
 	r := &uploadReader{reader: body, controller: controller, idle: 30 * time.Second, deadline: time.Now().Add(5 * time.Minute)}
 	r.renewDeadline()
 	// An upload deadline must never become a deadline on generation or the next keep-alive request.
 	defer controller.SetReadDeadline(time.Time{})
-	return io.ReadAll(r)
+	if contentLength <= 0 {
+		return io.ReadAll(r)
+	}
+	// Pre-size once to avoid io.ReadAll doubling growth on multi-megabyte payloads.
+	initial := contentLength
+	if limit > 0 && initial > limit {
+		initial = limit
+	}
+	// Cap initial preallocation for untrusted large Content-Length headers to prevent instant OOM
+	// before bytes actually arrive, while still covering typical multi-MB payloads in one allocation.
+	const maxPrealloc = 16 << 20
+	if initial > maxPrealloc {
+		initial = maxPrealloc
+	}
+	buf := make([]byte, 0, initial+1)
+	for {
+		if len(buf) == cap(buf) {
+			// Grow cleanly once the initial capacity is filled.
+			next := cap(buf) * 2
+			if limit > 0 && int64(next) > limit+1 {
+				next = int(limit + 1)
+			}
+			if next <= cap(buf) {
+				next = cap(buf) + 512
+			}
+			grown := make([]byte, len(buf), next)
+			copy(grown, buf)
+			buf = grown
+		}
+		n, err := r.Read(buf[len(buf):cap(buf)])
+		buf = buf[:len(buf)+n]
+		if err != nil {
+			if err == io.EOF {
+				return buf, nil
+			}
+			return buf, err
+		}
+	}
 }

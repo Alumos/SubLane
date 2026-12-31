@@ -1,6 +1,7 @@
 package upstream
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -32,7 +33,7 @@ func ValidateGemini(raw []byte, maxRequestBody ...int64) error {
 	var request struct {
 		Contents []struct {
 			Role  string
-			Parts []map[string]json.RawMessage
+			Parts []json.RawMessage
 		}
 	}
 	if int64(len(raw)) > requestBodyLimit(maxRequestBody...) || json.Unmarshal(raw, &request) != nil || len(request.Contents) == 0 {
@@ -43,7 +44,12 @@ func ValidateGemini(raw []byte, maxRequestBody ...int64) error {
 			return ErrInput
 		}
 		for _, part := range content.Parts {
-			if len(part) == 0 {
+			// Each part is already validated JSON; ensure it is a non-empty object without copying inlineData blobs.
+			trimmed := bytes.TrimSpace(part)
+			if len(trimmed) < 2 || trimmed[0] != '{' || trimmed[len(trimmed)-1] != '}' {
+				return ErrInput
+			}
+			if len(bytes.TrimSpace(trimmed[1:len(trimmed)-1])) == 0 {
 				return ErrInput
 			}
 		}

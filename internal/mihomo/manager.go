@@ -86,7 +86,7 @@ type managedNode struct {
 // loopback SOCKS5 listener per imported node. It starts lazily only when a mihomo node is used,
 // hot-reloads via the local secret controller API, and shuts down cleanly with its parent context.
 type Manager struct {
-	mu         sync.Mutex
+	mu         sync.RWMutex
 	binPath    string
 	workDir    string
 	configPath string
@@ -149,8 +149,8 @@ func (m *Manager) Status() Status {
 	if m == nil {
 		return Status{}
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	return Status{
 		Available:   m.binPath != "",
 		Running:     m.running,
@@ -175,6 +175,22 @@ func (m *Manager) Resolve(ctx context.Context, proxyID, rawAddress string) (stri
 
 // EnsureNode registers or updates a mihomo node and returns its dedicated loopback socks5h URL.
 func (m *Manager) EnsureNode(ctx context.Context, proxyID, encodedURI string) (string, error) {
+	key := proxyID
+	if key == "" {
+		// Reuse a single bounded slot for ad-hoc probes instead of leaking ports indefinitely.
+		key = "adhoc_probe"
+	}
+	// Fast path: cache hit under shared read lock skips base64/JSON/URI decoding completely.
+	m.mu.RLock()
+	if !m.closed && m.running {
+		if existing, ok := m.nodes[key]; ok && existing.encoded == encodedURI {
+			url := existing.localURL()
+			m.mu.RUnlock()
+			return url, nil
+		}
+	}
+	m.mu.RUnlock()
+
 	node, err := Decode(encodedURI)
 	if err != nil {
 		return "", err
@@ -187,10 +203,7 @@ func (m *Manager) EnsureNode(ctx context.Context, proxyID, encodedURI string) (s
 	if m.binPath == "" {
 		return "", ErrBinaryNotFound
 	}
-	if proxyID == "" {
-		// Reuse a single bounded slot for ad-hoc probes instead of leaking ports indefinitely.
-		proxyID = "adhoc_probe"
-	}
+	proxyID = key
 	if existing, ok := m.nodes[proxyID]; ok && existing.encoded == encodedURI && m.running {
 		return existing.localURL(), nil
 	}
