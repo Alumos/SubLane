@@ -350,6 +350,50 @@ func (s *Service) warmCatalogsWithPolicy(ctx context.Context, policy groups.Mode
 	return nil
 }
 
+type ResourceModels struct {
+	ID           string   `json:"id"`
+	Provider     string   `json:"provider"`
+	Known        bool     `json:"known"`
+	Models       []string `json:"models"`
+	HiddenModels []string `json:"hidden_models,omitempty"`
+}
+
+// WorkspaceResourceModels returns persisted model catalogs for all resources in the workspace
+// without triggering upstream IO. Used by the group editor to offer instant model checkboxes.
+func (s *Service) WorkspaceResourceModels(ctx context.Context) ([]ResourceModels, error) {
+	rows, err := s.queries.ListTenantCatalogs(ctx, s.tenantID)
+	if err != nil {
+		return nil, err
+	}
+	now := s.catalog.now()
+	result := make([]ResourceModels, 0, len(rows))
+	for _, row := range rows {
+		if !s.accounts.ProviderEnabled(row.Provider) {
+			continue
+		}
+		entry := ResourceModels{
+			ID:       row.ID,
+			Provider: row.Provider,
+			Models:   []string{},
+		}
+		saved, err := accounts.DecodeCatalog(row.ModelsSnapshot, row.ModelsRevision)
+		if err == nil && catalogUsable(saved, now) {
+			entry.Known = true
+			visible := saved.VisibleModels()
+			if len(visible) > 0 {
+				entry.Models = slices.Clone(visible)
+				sort.Strings(entry.Models)
+			}
+			if len(saved.HiddenModels) > 0 {
+				entry.HiddenModels = slices.Clone(saved.HiddenModels)
+				sort.Strings(entry.HiddenModels)
+			}
+		}
+		result = append(result, entry)
+	}
+	return result, nil
+}
+
 func (s *Service) GroupCatalog(ctx context.Context, userID, groupID int64, wait bool) (GroupCatalog, error) {
 	return s.groupCatalog(ctx, userID, groupID, wait, true)
 }

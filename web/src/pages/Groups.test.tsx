@@ -275,3 +275,104 @@ it('shows a renamed first pool and allows editing its name and enabled state', a
   expect(pool.name).toBe('Synthetic updated pool')
   expect(pool.enabled).toBe(false)
 })
+
+it('lets admins pick allowed models via checkboxes from selected resources', async () => {
+  let savedPolicy: { restricted: boolean; models: string[] } | undefined
+  vi.stubGlobal(
+    'fetch',
+    vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      if (url === '/api/auth/state')
+        return Promise.resolve(response(authenticated))
+      if (url === '/api/channels')
+        return Promise.resolve(response({ channels: [] }))
+      if (url === '/api/accounts')
+        return Promise.resolve(
+          response({
+            accounts: [
+              { ...account, category: 'Primary' },
+              {
+                ...account,
+                id: 'claude-account',
+                provider: 'claude',
+                name: 'Claude sub',
+                category: 'Backup',
+              },
+            ],
+          }),
+        )
+      if (url === '/api/groups/models/options')
+        return Promise.resolve(
+          response({
+            resources: [
+              {
+                id: account.id,
+                provider: 'codex',
+                known: true,
+                models: ['gpt-5.3-codex', 'gpt-5.4'],
+                hidden_models: ['gpt-internal'],
+              },
+              {
+                id: 'claude-account',
+                provider: 'claude',
+                known: true,
+                models: ['claude-sonnet-4-5'],
+                hidden_models: [],
+              },
+            ],
+          }),
+        )
+      if (url === '/api/groups' && init?.method === 'POST') {
+        const input = JSON.parse(String(init.body))
+        savedPolicy = input.model_policy
+        return Promise.resolve(
+          response(
+            {
+              ...base,
+              id: 3,
+              name: input.name,
+              restricted_models: input.model_policy.restricted,
+              account_ids: [account.id],
+              allowed_models: input.model_policy.models,
+            },
+            201,
+          ),
+        )
+      }
+      return Promise.resolve(response({ groups: [] }))
+    }),
+  )
+  render(
+    <App
+      router={createAppRouter(
+        createMemoryHistory({ initialEntries: ['/groups'] }),
+      )}
+    />,
+  )
+  const user = userEvent.setup()
+  await user.click(
+    await screen.findByRole('button', { name: 'Create resource group' }),
+  )
+  const dialog = await screen.findByRole('dialog')
+  await user.type(within(dialog).getByLabelText('Group name'), 'Curated models')
+  // Category filter narrows the account checklist.
+  await user.click(within(dialog).getByRole('button', { name: 'Primary' }))
+  expect(within(dialog).queryByText('Claude sub')).toBeNull()
+  await user.click(
+    await within(dialog).findByRole('checkbox', { name: /Synthetic account/ }),
+  )
+  await user.click(
+    within(dialog).getByRole('checkbox', { name: 'Limit allowed models' }),
+  )
+  await within(dialog).findByText('gpt-5.4')
+  await user.click(within(dialog).getByRole('checkbox', { name: /gpt-5\.4/ }))
+  await user.click(
+    within(dialog).getByRole('checkbox', { name: /gpt-internal/ }),
+  )
+  expect(within(dialog).getByText('2 / 100 selected')).toBeTruthy()
+  await user.click(within(dialog).getByRole('button', { name: 'Save group' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(savedPolicy).toEqual({
+    restricted: true,
+    models: ['gpt-5.4', 'gpt-internal'],
+  })
+})

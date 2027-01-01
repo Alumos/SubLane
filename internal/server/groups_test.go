@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/murongg/SubLane/internal/accounts"
 	"github.com/murongg/SubLane/internal/apikey"
 	"github.com/murongg/SubLane/internal/auth"
 	"github.com/murongg/SubLane/internal/groups"
@@ -206,5 +207,48 @@ func TestSystemReadinessRequiresAnEnabledPoolWithAccounts(t *testing.T) {
 	}
 	if result.Code != 200 || json.Unmarshal(result.Body.Bytes(), &body) != nil || body.Gateway.Status != "not_configured" {
 		t.Fatal("ungrouped account made gateway appear ready", result.Body.String())
+	}
+}
+
+func TestGroupModelOptionsReturnsPersistedResourceCatalogs(t *testing.T) {
+	fixture := newForwardFixture(t, func(http.ResponseWriter, *http.Request) { t.Error("unexpected upstream call") })
+	h := fixture.server.Config.Handler
+	login := request(h, "POST", "/api/auth/login", "http://example.test", map[string]string{"username": "owner-test", "password": "owner pass 42"}, nil)
+	if login.Code != 200 {
+		t.Fatal(login.Body.String())
+	}
+	cookie := login.Result().Cookies()[0]
+	list, err := fixture.accounts.List(context.Background())
+	if err != nil || len(list) == 0 {
+		t.Fatalf("expected seeded account: %v", err)
+	}
+	accountID := list[0].ID
+	if err := fixture.accounts.SaveCatalogSnapshot(context.Background(), accountID, 0, accounts.Catalog{
+		Models:       []string{"gpt-5.4", "gpt-5.3-codex", "internal-model"},
+		HiddenModels: []string{"internal-model"},
+		UpdatedAt:    time.Now().Unix(),
+		Source:       "codex:test",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	res := request(h, "GET", "/api/groups/models/options", "", nil, cookie)
+	if res.Code != 200 {
+		t.Fatalf("expected 200, got %d: %s", res.Code, res.Body.String())
+	}
+	var body struct {
+		Resources []struct {
+			ID           string   `json:"id"`
+			Provider     string   `json:"provider"`
+			Known        bool     `json:"known"`
+			Models       []string `json:"models"`
+			HiddenModels []string `json:"hidden_models"`
+		} `json:"resources"`
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil || len(body.Resources) != 1 {
+		t.Fatalf("unexpected model options: err=%v body=%s", err, res.Body.String())
+	}
+	r := body.Resources[0]
+	if r.ID != accountID || !r.Known || len(r.Models) != 2 || r.Models[0] != "gpt-5.3-codex" || r.Models[1] != "gpt-5.4" || len(r.HiddenModels) != 1 || r.HiddenModels[0] != "internal-model" {
+		t.Fatalf("unexpected resource catalog entry: %+v", r)
 	}
 }

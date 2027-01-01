@@ -107,7 +107,7 @@ func (s *Service) Get(ctx context.Context, id int64) (Detail, error) {
 	if err != nil {
 		return Detail{}, err
 	}
-	ids, err := q.ListGroupAccounts(ctx, id)
+	sources, err := q.ListGroupResourceKinds(ctx, db.ListGroupResourceKindsParams{GroupID: id, TenantID: s.tenantID})
 	if err != nil {
 		return Detail{}, err
 	}
@@ -115,18 +115,34 @@ func (s *Service) Get(ctx context.Context, id int64) (Detail, error) {
 	if err != nil {
 		return Detail{}, err
 	}
-	result := Detail{Group: Group{Routing: Routing{Preference: row.RoutingPreference, AllowAPIFallback: row.AllowApiFallback != 0, SessionSticky: row.SessionSticky, QuotaFailover: row.QuotaFailover}, RestrictedModels: row.RestrictedModels, ID: row.ID, Name: row.Name, Enabled: row.Enabled, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, AccountCount: int64(len(ids)), MemberCount: count}, AccountIDs: ids, Resources: []Resource{}}
-	for _, sourceID := range ids {
-		source, err := q.GetAccount(ctx, db.GetAccountParams{ID: sourceID, TenantID: s.tenantID})
-		if err != nil {
-			return Detail{}, err
-		}
-		result.Resources = append(result.Resources, Resource{ID: sourceID, Kind: resourceKind(source.Provider)})
+	ids := make([]string, 0, len(sources))
+	resources := make([]Resource, 0, len(sources))
+	var channelCount, subscriptionCount int64
+	for _, source := range sources {
+		ids = append(ids, source.AccountID)
+		resources = append(resources, Resource{ID: source.AccountID, Kind: resourceKind(source.Provider)})
 		if source.Provider == "openai" {
-			result.ChannelCount++
+			channelCount++
 		} else {
-			result.SubscriptionCount++
+			subscriptionCount++
 		}
+	}
+	result := Detail{
+		Group: Group{
+			SubscriptionCount: subscriptionCount,
+			ChannelCount:      channelCount,
+			Routing:           Routing{Preference: row.RoutingPreference, AllowAPIFallback: row.AllowApiFallback != 0, SessionSticky: row.SessionSticky, QuotaFailover: row.QuotaFailover},
+			RestrictedModels:  row.RestrictedModels,
+			ID:                row.ID,
+			Name:              row.Name,
+			Enabled:           row.Enabled,
+			CreatedAt:         row.CreatedAt,
+			UpdatedAt:         row.UpdatedAt,
+			AccountCount:      int64(len(ids)),
+			MemberCount:       count,
+		},
+		AccountIDs: ids,
+		Resources:  resources,
 	}
 	result.AllowedModels, err = q.ListGroupModels(ctx, id)
 	if err != nil {

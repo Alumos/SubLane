@@ -1,11 +1,10 @@
-import { useRef, useState, type FormEvent } from 'react'
+import { useMemo, useRef, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { LoaderCircle } from 'lucide-react'
+import { ChevronDown, LoaderCircle, Search } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { accountOptions, providerLabels } from '@/lib/accounts'
+import { accountOptions, providerLabels, type Provider } from '@/lib/accounts'
 import { channelOptions } from '@/lib/channels'
 import { Link } from '@tanstack/react-router'
-import { ChevronDown } from 'lucide-react'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -17,6 +16,7 @@ import { authKey, type AuthState } from '@/lib/auth'
 import {
   groupDetails,
   groupErrorKey,
+  groupModelOptions,
   saveGroup,
   type GroupDetail,
 } from '@/lib/groups'
@@ -123,9 +123,160 @@ function GroupForm({
     value?.restricted_models ?? false,
   )
   const [models, setModels] = useState(value?.allowed_models.join('\n') ?? '')
+  const [accountCategoryFilter, setAccountCategoryFilter] = useState('__all__')
+  const [modelSearch, setModelSearch] = useState('')
+  const [modelProviderFilter, setModelProviderFilter] = useState('all')
   const [invalid, setInvalid] = useState(false)
   const accounts = useQuery(accountOptions)
   const channels = useQuery(channelOptions)
+  const selectedResourceIDs = useMemo(
+    () => [...selected, ...selectedChannels],
+    [selected, selectedChannels],
+  )
+  const modelCatalogs = useQuery({
+    ...groupModelOptions,
+    enabled: restricted && selectedResourceIDs.length > 0,
+  })
+  const accountCategories = useMemo(() => {
+    const set = new Set<string>()
+    for (const account of accounts.data?.accounts ?? []) {
+      if (account.category) set.add(account.category)
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b))
+  }, [accounts.data?.accounts])
+  const filteredAccounts = useMemo(() => {
+    const list = accounts.data?.accounts ?? []
+    if (accountCategoryFilter === '__all__') return list
+    if (accountCategoryFilter === '__uncategorized__') {
+      return list.filter((account) => !account.category)
+    }
+    return list.filter((account) => account.category === accountCategoryFilter)
+  }, [accounts.data?.accounts, accountCategoryFilter])
+  const parsedModels = useMemo(() => {
+    const seen = new Set<string>()
+    const list: string[] = []
+    for (const line of models.split(/\r?\n/)) {
+      const trimmed = line.trim()
+      if (trimmed && !seen.has(trimmed)) {
+        seen.add(trimmed)
+        list.push(trimmed)
+      }
+    }
+    return list
+  }, [models])
+  const selectedModelSet = useMemo(() => new Set(parsedModels), [parsedModels])
+  const discoveredModels = useMemo(() => {
+    const selectedSet = new Set(selectedResourceIDs)
+    const map = new Map<
+      string,
+      { id: string; providers: Set<string>; hidden: boolean }
+    >()
+    let unknownCount = 0
+    for (const resource of modelCatalogs.data?.resources ?? []) {
+      if (!selectedSet.has(resource.id)) continue
+      if (!resource.known) {
+        unknownCount++
+        continue
+      }
+      for (const id of resource.models) {
+        const existing = map.get(id)
+        if (existing) {
+          existing.providers.add(resource.provider)
+          existing.hidden = false
+        } else {
+          map.set(id, {
+            id,
+            providers: new Set([resource.provider]),
+            hidden: false,
+          })
+        }
+      }
+      for (const id of resource.hidden_models) {
+        const existing = map.get(id)
+        if (existing) {
+          existing.providers.add(resource.provider)
+        } else {
+          map.set(id, {
+            id,
+            providers: new Set([resource.provider]),
+            hidden: true,
+          })
+        }
+      }
+    }
+    const items = Array.from(map.values())
+      .map((entry) => ({
+        id: entry.id,
+        providers: Array.from(entry.providers).sort(),
+        hidden: entry.hidden,
+      }))
+      .sort((a, b) => {
+        if (a.hidden !== b.hidden) return a.hidden ? 1 : -1
+        return a.id.localeCompare(b.id)
+      })
+    const providers = Array.from(
+      new Set(items.flatMap((item) => item.providers)),
+    ).sort()
+    return { items, providers, unknownCount }
+  }, [modelCatalogs.data?.resources, selectedResourceIDs])
+  const activeModelProvider =
+    modelProviderFilter !== 'all' &&
+    discoveredModels.providers.includes(modelProviderFilter)
+      ? modelProviderFilter
+      : 'all'
+  const filteredDiscoveredModels = useMemo(() => {
+    const needle = modelSearch.trim().toLowerCase()
+    return discoveredModels.items.filter((item) => {
+      if (
+        activeModelProvider !== 'all' &&
+        !item.providers.includes(activeModelProvider)
+      ) {
+        return false
+      }
+      if (!needle) return true
+      if (item.id.toLowerCase().includes(needle)) return true
+      return item.providers.some((provider) =>
+        (providerLabels[provider as Provider] ?? provider)
+          .toLowerCase()
+          .includes(needle),
+      )
+    })
+  }, [discoveredModels.items, activeModelProvider, modelSearch])
+  const customModels = useMemo(() => {
+    const discoveredSet = new Set(discoveredModels.items.map((item) => item.id))
+    return parsedModels.filter((id) => !discoveredSet.has(id))
+  }, [discoveredModels.items, parsedModels])
+  const updateModelList = (next: string[]) => {
+    setModels(next.join('\n'))
+  }
+  const toggleModel = (modelID: string, checked: boolean) => {
+    if (checked) {
+      if (selectedModelSet.has(modelID) || parsedModels.length >= 100) return
+      updateModelList([...parsedModels, modelID])
+    } else {
+      updateModelList(parsedModels.filter((id) => id !== modelID))
+    }
+  }
+  const selectVisibleModels = () => {
+    const next = [...parsedModels]
+    const seen = new Set(next)
+    for (const item of filteredDiscoveredModels) {
+      if (next.length >= 100) break
+      if (!seen.has(item.id)) {
+        seen.add(item.id)
+        next.push(item.id)
+      }
+    }
+    updateModelList(next)
+  }
+  const clearVisibleModels = () => {
+    if (modelSearch.trim() || activeModelProvider !== 'all') {
+      const toRemove = new Set(filteredDiscoveredModels.map((item) => item.id))
+      updateModelList(parsedModels.filter((id) => !toRemove.has(id)))
+    } else {
+      updateModelList([])
+    }
+  }
   const mutation = useMutation({ mutationFn: saveGroup, onSuccess: onSaved })
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -229,35 +380,91 @@ function GroupForm({
               {t('groupNoAccounts')}
             </p>
           ) : (
-            <div className="max-h-60 divide-y divide-border overflow-y-auto rounded-lg border border-border">
-              {accounts.data.accounts.map((account) => (
-                <label
-                  key={account.id}
-                  className="flex cursor-pointer items-start gap-3 px-3 py-3 hover:bg-muted"
-                >
-                  <input
-                    type="checkbox"
-                    checked={selected.includes(account.id)}
-                    onChange={(event) =>
-                      setSelected((ids) =>
-                        event.target.checked
-                          ? [...ids, account.id]
-                          : ids.filter((id) => id !== account.id),
-                      )
-                    }
-                    className="mt-0.5 size-4 shrink-0 accent-primary focus-visible:ring-2 focus-visible:ring-ring"
-                  />
-                  <span className="min-w-0 text-sm">
-                    <span className="block break-words font-medium">
-                      {account.name}
+            <div className="space-y-2">
+              {accountCategories.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    aria-pressed={accountCategoryFilter === '__all__'}
+                    onClick={() => setAccountCategoryFilter('__all__')}
+                    className={`rounded-md border px-2 py-0.5 text-xs transition-colors ${
+                      accountCategoryFilter === '__all__'
+                        ? 'border-primary bg-primary text-primary-foreground'
+                        : 'border-border bg-background text-muted-foreground hover:bg-muted hover:text-foreground'
+                    }`}
+                  >
+                    {t('groupAccountsAllCategories')}
+                  </button>
+                  {accountCategories.map((category) => (
+                    <button
+                      key={category}
+                      type="button"
+                      aria-pressed={accountCategoryFilter === category}
+                      onClick={() => setAccountCategoryFilter(category)}
+                      className={`rounded-md border px-2 py-0.5 text-xs transition-colors ${
+                        accountCategoryFilter === category
+                          ? 'border-primary bg-primary text-primary-foreground'
+                          : 'border-border bg-background text-muted-foreground hover:bg-muted hover:text-foreground'
+                      }`}
+                    >
+                      {category}
+                    </button>
+                  ))}
+                  {accounts.data.accounts.some((a) => !a.category) && (
+                    <button
+                      type="button"
+                      aria-pressed={
+                        accountCategoryFilter === '__uncategorized__'
+                      }
+                      onClick={() =>
+                        setAccountCategoryFilter('__uncategorized__')
+                      }
+                      className={`rounded-md border px-2 py-0.5 text-xs transition-colors ${
+                        accountCategoryFilter === '__uncategorized__'
+                          ? 'border-primary bg-primary text-primary-foreground'
+                          : 'border-border bg-background text-muted-foreground hover:bg-muted hover:text-foreground'
+                      }`}
+                    >
+                      {t('groupAccountsUncategorized')}
+                    </button>
+                  )}
+                </div>
+              )}
+              <div className="max-h-60 divide-y divide-border overflow-y-auto rounded-lg border border-border">
+                {filteredAccounts.map((account) => (
+                  <label
+                    key={account.id}
+                    className="flex cursor-pointer items-start gap-3 px-3 py-3 hover:bg-muted"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={selected.includes(account.id)}
+                      onChange={(event) =>
+                        setSelected((ids) =>
+                          event.target.checked
+                            ? [...ids, account.id]
+                            : ids.filter((id) => id !== account.id),
+                        )
+                      }
+                      className="mt-0.5 size-4 shrink-0 accent-primary focus-visible:ring-2 focus-visible:ring-ring"
+                    />
+                    <span className="min-w-0 text-sm">
+                      <span className="flex flex-wrap items-center gap-1.5 font-medium">
+                        <span className="break-words">{account.name}</span>
+                        {account.category && (
+                          <span className="rounded border border-border bg-muted px-1.5 py-0.5 text-[11px] font-normal text-muted-foreground">
+                            {account.category}
+                          </span>
+                        )}
+                      </span>
+                      <span className="mt-0.5 block break-words text-xs text-muted-foreground">
+                        {providerLabels[account.provider]} · {account.email}
+                        {!account.enabled && ` · ${t('disabled')}`}
+                      </span>
                     </span>
-                    <span className="mt-0.5 block break-words text-xs text-muted-foreground">
-                      {providerLabels[account.provider]} · {account.email}
-                      {!account.enabled && ` · ${t('disabled')}`}
-                    </span>
-                  </span>
-                </label>
-              ))}
+                  </label>
+                ))}
+              </div>
             </div>
           )}
         </fieldset>
@@ -439,31 +646,234 @@ function GroupForm({
             {t('groupRestrictModels')}
           </label>
           {restricted ? (
-            <div className="space-y-2">
-              <label htmlFor="group-models" className="text-sm font-medium">
-                {t('groupAllowedModels')}
-              </label>
-              <Textarea
-                id="group-models"
-                rows={4}
-                maxLength={16100}
-                spellCheck={false}
-                value={models}
-                onChange={(event) => setModels(event.target.value)}
-                aria-describedby="group-models-hint"
-                className="font-mono text-sm"
-              />
-              <p
-                id="group-models-hint"
-                className="text-xs leading-5 text-muted-foreground"
-              >
-                {t('groupModelsHint')}
-              </p>
-              {!models.trim() && (
-                <p role="status" className="text-sm text-warning">
-                  {t('groupNoModels')}
+            <div className="space-y-3">
+              <div className="space-y-2 rounded-lg border border-border p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-muted-foreground">
+                    {t('groupModelPickerLabel')}
+                  </span>
+                  <span className="text-xs tabular-nums text-muted-foreground">
+                    {t('groupModelPickerSelectedCount', {
+                      count: parsedModels.length,
+                      max: 100,
+                    })}
+                  </span>
+                </div>
+                {selectedResourceIDs.length === 0 ? (
+                  <p className="text-xs leading-5 text-muted-foreground">
+                    {t('groupModelPickerNoResources')}
+                  </p>
+                ) : modelCatalogs.isPending ? (
+                  <p
+                    role="status"
+                    className="flex items-center gap-2 py-2 text-xs text-muted-foreground"
+                  >
+                    <LoaderCircle
+                      className="size-3.5 motion-safe:animate-spin"
+                      aria-hidden="true"
+                    />
+                    {t('groupModelPickerLoading')}
+                  </p>
+                ) : modelCatalogs.isError ? (
+                  <p className="text-xs leading-5 text-muted-foreground">
+                    {t('groupModelPickerLoadFailed')}
+                  </p>
+                ) : discoveredModels.items.length === 0 ? (
+                  <p className="text-xs leading-5 text-muted-foreground">
+                    {t('groupModelPickerEmpty')}
+                  </p>
+                ) : (
+                  <div className="space-y-2.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="relative min-w-0 flex-1">
+                        <Search
+                          className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
+                          aria-hidden="true"
+                        />
+                        <Input
+                          value={modelSearch}
+                          onChange={(event) =>
+                            setModelSearch(event.target.value)
+                          }
+                          placeholder={t('groupModelPickerSearch')}
+                          aria-label={t('groupModelPickerSearch')}
+                          className="h-8 pl-8 text-xs"
+                        />
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-8 px-2.5 text-xs"
+                          disabled={
+                            filteredDiscoveredModels.length === 0 ||
+                            parsedModels.length >= 100
+                          }
+                          onClick={selectVisibleModels}
+                        >
+                          {t('groupModelPickerSelectAll')}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-8 px-2.5 text-xs"
+                          disabled={parsedModels.length === 0}
+                          onClick={clearVisibleModels}
+                        >
+                          {t('groupModelPickerClearAll')}
+                        </Button>
+                      </div>
+                    </div>
+                    {discoveredModels.providers.length > 1 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        <button
+                          type="button"
+                          aria-pressed={activeModelProvider === 'all'}
+                          onClick={() => setModelProviderFilter('all')}
+                          className={`rounded-md border px-2 py-0.5 text-xs transition-colors ${
+                            activeModelProvider === 'all'
+                              ? 'border-primary bg-primary text-primary-foreground'
+                              : 'border-border bg-background text-muted-foreground hover:bg-muted hover:text-foreground'
+                          }`}
+                        >
+                          {t('groupModelPickerAllProviders')}
+                        </button>
+                        {discoveredModels.providers.map((provider) => (
+                          <button
+                            key={provider}
+                            type="button"
+                            aria-pressed={activeModelProvider === provider}
+                            onClick={() => setModelProviderFilter(provider)}
+                            className={`rounded-md border px-2 py-0.5 text-xs transition-colors ${
+                              activeModelProvider === provider
+                                ? 'border-primary bg-primary text-primary-foreground'
+                                : 'border-border bg-background text-muted-foreground hover:bg-muted hover:text-foreground'
+                            }`}
+                          >
+                            {providerLabels[provider as Provider] ?? provider}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {filteredDiscoveredModels.length === 0 ? (
+                      <p className="py-2 text-xs text-muted-foreground">
+                        {t('groupModelPickerNoMatch')}
+                      </p>
+                    ) : (
+                      <div className="max-h-56 divide-y divide-border overflow-y-auto rounded-md border border-border">
+                        {filteredDiscoveredModels.map((item) => {
+                          const checked = selectedModelSet.has(item.id)
+                          const atLimit = !checked && parsedModels.length >= 100
+                          return (
+                            <label
+                              key={item.id}
+                              className={`flex items-center justify-between gap-2 px-2.5 py-2 text-xs ${
+                                atLimit
+                                  ? 'cursor-not-allowed opacity-60'
+                                  : 'cursor-pointer hover:bg-muted'
+                              }`}
+                            >
+                              <span className="flex min-w-0 items-center gap-2.5">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  disabled={atLimit}
+                                  onChange={(event) =>
+                                    toggleModel(item.id, event.target.checked)
+                                  }
+                                  className="size-4 shrink-0 accent-primary focus-visible:ring-2 focus-visible:ring-ring"
+                                />
+                                <span className="truncate font-mono text-xs text-foreground">
+                                  {item.id}
+                                </span>
+                                {item.hidden && (
+                                  <span className="shrink-0 rounded border border-border px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                                    {t('catalogHiddenModel')}
+                                  </span>
+                                )}
+                              </span>
+                              <span className="flex shrink-0 flex-wrap justify-end gap-1">
+                                {item.providers.map((provider) => (
+                                  <span
+                                    key={provider}
+                                    className="rounded border border-border bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground"
+                                  >
+                                    {providerLabels[provider as Provider] ??
+                                      provider}
+                                  </span>
+                                ))}
+                              </span>
+                            </label>
+                          )
+                        })}
+                      </div>
+                    )}
+                    {discoveredModels.unknownCount > 0 && (
+                      <p className="text-xs leading-5 text-muted-foreground">
+                        {t('groupModelPickerUnknownResources')}
+                      </p>
+                    )}
+                  </div>
+                )}
+                {customModels.length > 0 && (
+                  <div className="space-y-1.5 border-t border-border pt-2">
+                    <p className="text-xs font-medium text-muted-foreground">
+                      {t('groupModelPickerCustom')}
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {customModels.map((modelID) => (
+                        <label
+                          key={modelID}
+                          className="flex cursor-pointer items-center gap-1.5 rounded-md border border-border bg-muted/50 px-2 py-1 font-mono text-xs"
+                        >
+                          <input
+                            type="checkbox"
+                            checked
+                            onChange={(event) =>
+                              toggleModel(modelID, event.target.checked)
+                            }
+                            className="size-3.5 accent-primary"
+                          />
+                          <span>{modelID}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {parsedModels.length >= 100 && (
+                  <p role="status" className="text-xs text-warning">
+                    {t('groupModelPickerLimitReached', { max: 100 })}
+                  </p>
+                )}
+              </div>
+              <div className="space-y-2">
+                <label htmlFor="group-models" className="text-sm font-medium">
+                  {t('groupAllowedModels')}
+                </label>
+                <Textarea
+                  id="group-models"
+                  rows={4}
+                  maxLength={16100}
+                  spellCheck={false}
+                  value={models}
+                  onChange={(event) => setModels(event.target.value)}
+                  aria-describedby="group-models-hint"
+                  className="font-mono text-sm"
+                />
+                <p
+                  id="group-models-hint"
+                  className="text-xs leading-5 text-muted-foreground"
+                >
+                  {t('groupModelsHint')}
                 </p>
-              )}
+                {!models.trim() && (
+                  <p role="status" className="text-sm text-warning">
+                    {t('groupNoModels')}
+                  </p>
+                )}
+              </div>
             </div>
           ) : (
             <p className="text-xs leading-5 text-muted-foreground">
