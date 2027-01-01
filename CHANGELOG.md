@@ -2,6 +2,13 @@
 
 All notable changes are documented here in [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
 
+## [0.22.0-revised.6] - 2027-01-01
+
+### Fixed
+
+- Preserve cached Auto Mode review instructions, fallback metadata and multi-line beta headers.
+- Keep the extended cache TTL beta when canonical headers are enabled.
+
 ## [0.22.0-revised.5] - 2026-12-31
 
 ### Changed
@@ -412,6 +419,7 @@ All notable changes are documented here in [Keep a Changelog](https://keepachang
 - Distinguish remaining quota with status colors
 - Restore version-gated model discovery
 
+[0.22.0-revised.6]: https://github.com/Alumos/SubLane/compare/v0.22.0-revised.5...v0.22.0-revised.6
 [0.22.0-revised.5]: https://github.com/Alumos/SubLane/compare/v0.22.0-revised.4...v0.22.0-revised.5
 [0.22.0-revised.4]: https://github.com/Alumos/SubLane/compare/v0.22.0-revised.3...v0.22.0-revised.4
 [0.22.0]: https://github.com/murongg/SubLane/compare/v0.21.0...v0.22.0
