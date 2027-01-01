@@ -2,6 +2,23 @@
 
 All notable changes are documented here in [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
 
+## [0.22.0-revised.7] - 2027-01-02
+
+### Added
+
+- Add interactive resource-group model checklist (`GET /api/groups/models/options`) with search, provider filters, select-visible/clear actions, hidden-model labels, custom model badges, and account category filtering in `GroupEditor` (#35).
+- Add subscription account categories (`PATCH /api/accounts/{id}`) and manual reordering (`PUT /api/accounts/order`, additive migration `044_account_organization.sql`) with category filter pills, category dialog, and drag-and-drop / arrow reordering across all 11 UI locales (#35).
+
+### Changed
+
+- Eliminate N+1 account lookups in `groups.Service.Get`, consolidate Claude attribution and `metadata.user_id` rewriting into a single parse/marshal pass with in-place CCH signing, switch `FirstClaudeUserText` and `AskedForClaudeClassifier` to streaming `gjson`, and remove redundant 512 KiB body reads in `engineTransport.RoundTrip` (#35).
+
+### Fixed
+
+- Anchor `ResignClaudeCCH` on `x-anthropic-billing-header:` so user messages containing `cch=xxxxx;` never corrupt cached prompt prefixes or CCH signatures (#35).
+- Skip leading dynamic `<system-reminder>` blocks in multi-block user opening messages during sticky-session fallback hashing (#35).
+- Isolate TLS-fingerprinted Claude HTTP/1.1 connection pools and TLS 1.3 session ticket caches per account ID, send `codex_cli_rs` User-Agent on Codex OAuth token requests, and skip disabled Claude accounts in background keepalive probes (#35).
+
 ## [0.22.0-revised.6] - 2027-01-01
 
 ### Fixed
@@ -419,6 +436,7 @@ All notable changes are documented here in [Keep a Changelog](https://keepachang
 - Distinguish remaining quota with status colors
 - Restore version-gated model discovery
 
+[0.22.0-revised.7]: https://github.com/Alumos/SubLane/compare/v0.22.0-revised.6...v0.22.0-revised.7
 [0.22.0-revised.6]: https://github.com/Alumos/SubLane/compare/v0.22.0-revised.5...v0.22.0-revised.6
 [0.22.0-revised.5]: https://github.com/Alumos/SubLane/compare/v0.22.0-revised.4...v0.22.0-revised.5
 [0.22.0-revised.4]: https://github.com/Alumos/SubLane/compare/v0.22.0-revised.3...v0.22.0-revised.4
