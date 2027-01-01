@@ -88,11 +88,12 @@ func GuardRejectedHeaderError(missing []string) *ClaudeGuardError {
 	}
 }
 
-func keepOAuthBetas(existing string) string {
+func requiredClaudeBetas(existing string) string {
 	var kept []string
 	for part := range strings.SplitSeq(existing, ",") {
 		v := strings.TrimSpace(part)
-		if strings.HasPrefix(v, "oauth-") {
+		// Retain the SDK's TTL choice only on requests where it enabled the extension.
+		if strings.HasPrefix(v, "oauth-") || v == "extended-cache-ttl-2025-04-11" {
 			kept = append(kept, v)
 		}
 	}
@@ -129,7 +130,7 @@ func ApplyClaudeCanonicalHeaders(h http.Header, headerMode, fallbackVersion stri
 	case "off":
 		return
 	case "canonical":
-		merged := MergeAnthropicBeta(canonicalList, keepOAuthBetas(existingBeta))
+		merged := MergeAnthropicBeta(canonicalList, requiredClaudeBetas(existingBeta))
 		setDedupHeader(h, "anthropic-beta", merged)
 	default: // "union"
 		merged := MergeAnthropicBeta(canonicalList, existingBeta)

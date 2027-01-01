@@ -8,9 +8,56 @@ import (
 	core "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	exec "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/translator"
+	"github.com/tidwall/gjson"
 )
 
 const DefaultClaudeVersion = "2.1.287"
+
+// Claude Code marks some separate Auto Mode reviews inside its JSON-encoded user ID.
+func claudeFallbackCheck(body []byte) bool {
+	userID := gjson.GetBytes(body, "metadata.user_id")
+	if userID.Type != gjson.String || len(userID.Str) > 8192 || !gjson.Valid(userID.Str) {
+		return false
+	}
+	check := gjson.Get(userID.Str, "fallback_check")
+	return check.Type == gjson.Number && check.Raw == "1"
+}
+
+// When server review is disabled, the local classifier can omit fallback_check.
+// Match the rule format and a user transcript together, never just the model or token count.
+func claudeTranscriptReview(body []byte) bool {
+	if gjson.GetBytes(body, "tools.#").Int() != 0 {
+		return false
+	}
+	rules := gjson.GetBytes(body, "system")
+	if !claudeTextMatches(rules, func(text string) bool {
+		return strings.Contains(text, "<block>") || strings.Contains(text, "<severity>")
+	}) {
+		return false
+	}
+	found := false
+	gjson.GetBytes(body, "messages").ForEach(func(_, message gjson.Result) bool {
+		if message.Get("role").Str == "user" {
+			found = claudeTextMatches(message.Get("content"), func(text string) bool {
+				return strings.HasPrefix(strings.TrimSpace(text), "<transcript>")
+			})
+		}
+		return !found
+	})
+	return found
+}
+
+func claudeTextMatches(content gjson.Result, matches func(string) bool) bool {
+	if content.Type == gjson.String {
+		return matches(content.Str)
+	}
+	found := false
+	content.ForEach(func(_, block gjson.Result) bool {
+		found = block.Get("type").Str == "text" && matches(block.Get("text").Str)
+		return !found
+	})
+	return found
+}
 
 func (c *Client) currentClaudeVersion() string {
 	if c.claudeVersion != nil {

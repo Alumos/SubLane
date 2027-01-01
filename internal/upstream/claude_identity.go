@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -118,10 +119,11 @@ func ResolveClaudeSessionID(store *ClaudeSessionStore, headers http.Header, body
 
 // ClaudeUserIDOptions configures metadata.user_id rewriting.
 type ClaudeUserIDOptions struct {
-	Mode        string // "off" | "device" | "full"
-	DeviceID    string
-	AccountUUID string
-	SessionID   string
+	Mode          string // "off" | "device" | "full"
+	DeviceID      string
+	AccountUUID   string
+	SessionID     string
+	fallbackCheck bool
 }
 
 type orderedJSONPair struct {
@@ -177,7 +179,8 @@ func marshalOrderedJSONObject(pairs []orderedJSONPair) string {
 // canonical key order: device_id -> account_uuid -> session_id -> any remaining unknown keys.
 func RewriteClaudeUserID(body []byte, opts ClaudeUserIDOptions) ([]byte, bool) {
 	mode := strings.ToLower(strings.TrimSpace(opts.Mode))
-	if mode == "off" || opts.DeviceID == "" || len(body) == 0 {
+	rewriteIdentity := mode != "off" && opts.DeviceID != ""
+	if (!rewriteIdentity && !opts.fallbackCheck) || len(body) == 0 {
 		return body, false
 	}
 	if mode == "" {
@@ -205,53 +208,60 @@ func RewriteClaudeUserID(body []byte, opts ClaudeUserIDOptions) ([]byte, bool) {
 		}
 	}
 
-	var nextUserID string
-	if hasExisting {
-		if pairs, ok := parseOrderedJSONObject([]byte(existingUserID)); ok {
-			var existingAccountUUID json.RawMessage
-			var existingSessionID json.RawMessage
-			var rest []orderedJSONPair
-			for _, p := range pairs {
-				switch p.key {
-				case "device_id":
-				case "account_uuid":
-					existingAccountUUID = p.val
-				case "session_id":
-					existingSessionID = p.val
-				default:
-					rest = append(rest, p)
-				}
-			}
-			ordered := make([]orderedJSONPair, 0, len(pairs)+3)
-			ordered = append(ordered, orderedJSONPair{key: "device_id", val: mustMarshalJSON(opts.DeviceID)})
-			if mode == "full" && opts.AccountUUID != "" {
-				ordered = append(ordered, orderedJSONPair{key: "account_uuid", val: mustMarshalJSON(opts.AccountUUID)})
-			} else if len(existingAccountUUID) > 0 {
-				ordered = append(ordered, orderedJSONPair{key: "account_uuid", val: existingAccountUUID})
-			}
-			if len(existingSessionID) > 0 {
-				ordered = append(ordered, orderedJSONPair{key: "session_id", val: existingSessionID})
-			} else if opts.SessionID != "" {
-				ordered = append(ordered, orderedJSONPair{key: "session_id", val: mustMarshalJSON(opts.SessionID)})
-			}
-			ordered = append(ordered, rest...)
-			nextUserID = marshalOrderedJSONObject(ordered)
+	pairs, valid := parseOrderedJSONObject([]byte(existingUserID))
+	var ordered []orderedJSONPair
+	switch {
+	case !rewriteIdentity:
+		if !valid {
+			return body, false
 		}
-	}
-
-	if nextUserID == "" {
+		ordered = pairs
+	case valid:
+		var existingAccountUUID json.RawMessage
+		var existingSessionID json.RawMessage
+		var rest []orderedJSONPair
+		for _, p := range pairs {
+			switch p.key {
+			case "device_id":
+			case "account_uuid":
+				existingAccountUUID = p.val
+			case "session_id":
+				existingSessionID = p.val
+			default:
+				rest = append(rest, p)
+			}
+		}
+		ordered = make([]orderedJSONPair, 0, len(pairs)+3)
+		ordered = append(ordered, orderedJSONPair{key: "device_id", val: mustMarshalJSON(opts.DeviceID)})
+		if mode == "full" && opts.AccountUUID != "" {
+			ordered = append(ordered, orderedJSONPair{key: "account_uuid", val: mustMarshalJSON(opts.AccountUUID)})
+		} else if len(existingAccountUUID) > 0 {
+			ordered = append(ordered, orderedJSONPair{key: "account_uuid", val: existingAccountUUID})
+		}
+		if len(existingSessionID) > 0 {
+			ordered = append(ordered, orderedJSONPair{key: "session_id", val: existingSessionID})
+		} else if opts.SessionID != "" {
+			ordered = append(ordered, orderedJSONPair{key: "session_id", val: mustMarshalJSON(opts.SessionID)})
+		}
+		ordered = append(ordered, rest...)
+	default:
 		accUUID := ""
 		if mode == "full" {
 			accUUID = opts.AccountUUID
 		}
-		ordered := []orderedJSONPair{
+		ordered = []orderedJSONPair{
 			{key: "device_id", val: mustMarshalJSON(opts.DeviceID)},
 			{key: "account_uuid", val: mustMarshalJSON(accUUID)},
 			{key: "session_id", val: mustMarshalJSON(opts.SessionID)},
 		}
-		nextUserID = marshalOrderedJSONObject(ordered)
 	}
 
+	// The executor rebuilds the identity and can drop Claude Code's review marker.
+	// Restore only a marker explicitly supplied by the client.
+	if opts.fallbackCheck && !slices.ContainsFunc(ordered, func(p orderedJSONPair) bool { return p.key == "fallback_check" }) {
+		ordered = append(ordered, orderedJSONPair{key: "fallback_check", val: json.RawMessage("1")})
+	}
+	nextUserID := marshalOrderedJSONObject(ordered)
 	if hasExisting && nextUserID == existingUserID {
 		return body, false
 	}
@@ -276,6 +286,7 @@ type ClaudeExecutionOptions struct {
 	SessionID     string
 	IsSubagent    bool
 	PrevRequestID string
+	fallbackCheck bool
 }
 
 type claudeExecCtxKey struct{}
@@ -333,10 +344,11 @@ func applyClaudeExecution(r *http.Request, exec *ClaudeExecutionOptions, fallbac
 			raw = updated
 		}
 		if updated, ok := RewriteClaudeUserID(raw, ClaudeUserIDOptions{
-			Mode:        exec.Config.RewriteUserID,
-			DeviceID:    exec.DeviceID,
-			AccountUUID: exec.AccountUUID,
-			SessionID:   exec.SessionID,
+			Mode:          exec.Config.RewriteUserID,
+			DeviceID:      exec.DeviceID,
+			AccountUUID:   exec.AccountUUID,
+			SessionID:     exec.SessionID,
+			fallbackCheck: exec.fallbackCheck,
 		}); ok {
 			raw = updated
 		}

@@ -52,6 +52,21 @@ func TestCheckClaudeCodeHeadersAndCanonicalInjection(t *testing.T) {
 	}
 }
 
+func TestClaudeCanonicalHeadersPreserveCacheTTL(t *testing.T) {
+	const ttl = "extended-cache-ttl-2025-04-11"
+	h := http.Header{"Anthropic-Beta": {"oauth-2025-04-20," + ttl + "," + ttl + ",custom-beta"}}
+	ApplyClaudeCanonicalHeaders(h, "canonical", DefaultClaudeVersion, false)
+	beta := getHeaderCI(h, "Anthropic-Beta")
+	if strings.Count(beta, ttl) != 1 || strings.Contains(beta, "custom-beta") {
+		t.Fatal("canonical headers lost the SDK cache TTL choice or kept unrelated flags")
+	}
+	plain := http.Header{}
+	ApplyClaudeCanonicalHeaders(plain, "canonical", DefaultClaudeVersion, false)
+	if strings.Contains(getHeaderCI(plain, "Anthropic-Beta"), ttl) {
+		t.Fatal("unexpected extended cache TTL on a request without it")
+	}
+}
+
 func TestScanClaudeStegoStripsBlocksLogsAndSkipsOpaqueKeys(t *testing.T) {
 	// Payload has U+2019 apostrophe + slash date in user message, and an opaque signature containing the same pattern.
 	raw := []byte(`{"messages":[{"role":"user","content":"<system-reminder>\nToday` + "\u2019" + `s date is 2026/10/09.\n</system-reminder>"},{"role":"assistant","content":[{"type":"thinking","signature":"Today` + "\u2019" + `s date is 2026/10/09."}]}]}`)

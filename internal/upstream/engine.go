@@ -361,6 +361,14 @@ func (c *Client) runSDK(ctx context.Context, credential accounts.Credential, bod
 		return c.channelResponses(ctx, executor, credential, body, opts, transport)
 	}
 	auth := sdkAuth(credential)
+	if claudeExec != nil && opts.SourceFormat == translator.FormatClaude && opts.ResponseFormat == translator.FormatClaude && !opts.Stream {
+		claudeExec.fallbackCheck = claudeFallbackCheck(body)
+		if native, _ := CheckClaudeCodeHeaders(headers); native && claudeTranscriptReview(body) {
+			// Keep the review policy and its cache breakpoints before the changing
+			// transcript. The SDK otherwise relocates them after the first user turn.
+			auth.Attributes = map[string]string{"cloak_mode": "never"}
+		}
+	}
 	if credential.Kind() == "codex" {
 		auth.Attributes = map[string]string{"base_url": c.baseURL}
 	}
@@ -388,7 +396,7 @@ func (c *Client) runSDK(ctx context.Context, credential accounts.Credential, bod
 		// Preserve native Claude Code headers so the SDK detects real Claude Code clients,
 		// avoids forced cloaking, and keeps Stainless/session/subagent headers intact.
 		for _, key := range claudeInboundPassHeaders {
-			if value := getHeaderCI(headers, key); len(value) > 0 && len(value) <= 4096 {
+			if value := claudeInboundHeader(headers, key); len(value) > 0 && len(value) <= 4096 {
 				clean.Set(key, value)
 			}
 		}

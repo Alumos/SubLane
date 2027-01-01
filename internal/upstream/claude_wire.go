@@ -463,6 +463,17 @@ var claudeInboundPassHeaders = []string{
 	"Session_id",
 }
 
+// Anthropic-Beta is a list. Dropping later lines can change native request
+// detection and cause the SDK to rewrite an otherwise identical prompt prefix.
+func claudeInboundHeader(headers http.Header, key string) string {
+	if key == "Anthropic-Beta" {
+		if values := headers.Values(key); len(values) > 1 {
+			return MergeAnthropicBeta(values...)
+		}
+	}
+	return getHeaderCI(headers, key)
+}
+
 // CopyClaudeResponseHeaders forwards Anthropic ratelimit, retry, and request-id headers to the
 // client while stripping hop-by-hop headers, cookies, and internal organization headers.
 func CopyClaudeResponseHeaders(dst, src http.Header) {
@@ -541,7 +552,7 @@ func (c *Client) CountTokens(ctx context.Context, credential accounts.Credential
 	}
 	// Preserve native client headers, inject canonical defaults where absent.
 	for _, key := range claudeInboundPassHeaders {
-		if val := getHeaderCI(headers, key); val != "" && len(val) <= 4096 {
+		if val := claudeInboundHeader(headers, key); val != "" && len(val) <= 4096 {
 			lower := strings.ToLower(key)
 			if wire, ok := claudeWireHeaderCasing[lower]; ok {
 				setWireHeader(req.Header, wire, val)

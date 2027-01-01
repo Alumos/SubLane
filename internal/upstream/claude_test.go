@@ -94,6 +94,162 @@ func syntheticClaudeStream() *http.Response {
 	return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(body))}
 }
 
+func TestClaudeMessagesPreserveCachePrefixAcrossBetaHeaderLines(t *testing.T) {
+	const session = "00000000-0000-4000-8000-000000000099"
+	var firstSystem, firstMessage json.RawMessage
+	client := NewWithTransport(usageTransport(func(r *http.Request) (*http.Response, error) {
+		var sent struct {
+			System   []json.RawMessage `json:"system"`
+			Messages []json.RawMessage `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&sent); err != nil {
+			return nil, err
+		}
+		if len(sent.System) != 3 || len(sent.Messages) == 0 {
+			t.Error("native system or message prefix changed shape")
+		} else if firstSystem == nil {
+			firstSystem, firstMessage = sent.System[2], sent.Messages[0]
+		} else if string(firstSystem) != string(sent.System[2]) || string(firstMessage) != string(sent.Messages[0]) {
+			t.Error("identical cacheable prefix changed when beta headers were split")
+		}
+		return syntheticClaudeStream(), nil
+	}))
+	defer client.Close()
+	credential := accounts.WithClaudeDeviceID(syntheticClaudeCredential(), strings.Repeat("b", 64))
+	userID := `{"device_id":"` + strings.Repeat("a", 64) + `","account_uuid":"","session_id":"` + session + `"}`
+	encoded, err := json.Marshal(userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const scope = "prompt-caching-scope-2026-01-05"
+	const code = "claude-code-20250219"
+	for i, betas := range [][]string{{scope + "," + code}, {scope, code}} {
+		headers := http.Header{"User-Agent": {"claude-cli/" + DefaultClaudeVersion + " (external, cli)"}, "X-App": {"cli"}, "X-Claude-Code-Session-Id": {session}, "Anthropic-Beta": betas}
+		messages := `{"role":"user","content":[{"type":"text","text":"Synthetic opening","cache_control":{"type":"ephemeral"}}]}`
+		if i > 0 {
+			messages += `,{"role":"assistant","content":"Synthetic response"},{"role":"user","content":"Next"}`
+		}
+		body := `{"model":"claude-opus-5-6","max_tokens":1024,"stream":true,"metadata":{"user_id":` + string(encoded) + `},"system":[
+			{"type":"text","text":"x-anthropic-billing-header: cc_version=2.1.293.abc; cc_entrypoint=cli; cch=abcde;"},
+			{"type":"text","text":"You are Claude Code, Anthropic's official CLI tool for Claude."},
+			{"type":"text","text":"Synthetic instructions","cache_control":{"type":"ephemeral"}}
+		],"messages":[` + messages + `]}`
+		response, err := client.Messages(t.Context(), credential, []byte(body), headers)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = io.Copy(io.Discard, response.Body)
+		response.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestClaudeTranscriptReview(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+		want bool
+	}{
+		{"text blocks", `{"system":"Give <severity>","messages":[{"role":"user","content":[{"type":"text","text":" <transcript>action"}]}]}`, true},
+		{"tools available", `{"system":"Give <severity>","tools":[{"name":"read_file"}],"messages":[{"role":"user","content":"<transcript>action"}]}`, false},
+		{"ordinary user", `{"system":"Use <block>","messages":[{"role":"user","content":"Explain <transcript>"}]}`, false},
+		{"assistant transcript", `{"system":"Use <block>","messages":[{"role":"assistant","content":"<transcript>action"}]}`, false},
+		{"unrelated system", `{"system":"Summarize","messages":[{"role":"user","content":"<transcript>action"}]}`, false},
+	} {
+		if got := claudeTranscriptReview([]byte(tc.body)); got != tc.want {
+			t.Errorf("%s: detected review = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestClaudeCodeChecksKeepCachedSystemBeforeChangingInput(t *testing.T) {
+	const session = "00000000-0000-4000-8000-000000000099"
+	actions := []string{"First action", "Second action"}
+	rules := strings.Repeat("Synthetic review rule. ", 6700) + "Return <block>yes</block> or <block>no</block>."
+	var calls int
+	client := NewWithTransport(usageTransport(func(r *http.Request) (*http.Response, error) {
+		var sent struct {
+			Model  string `json:"model"`
+			System []struct {
+				Text  string                     `json:"text"`
+				Cache struct{ Type, TTL string } `json:"cache_control"`
+			} `json:"system"`
+			Messages []struct{ Role, Content string } `json:"messages"`
+			Metadata struct {
+				UserID string `json:"user_id"`
+			} `json:"metadata"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&sent); err != nil {
+			return nil, err
+		}
+		calls++
+		if sent.Model != "claude-opus-5-6" || len(sent.Messages) != 1 || len(sent.System) < 1 {
+			t.Errorf("check %d: expected one user message after the system prefix, got %d messages", calls, len(sent.Messages))
+		} else if calls > len(actions) || sent.Messages[0].Role != "user" || sent.Messages[0].Content != "<transcript>"+actions[calls-1]+"</transcript>" {
+			t.Errorf("check %d: changed the action under review", calls)
+		} else if last := sent.System[len(sent.System)-1]; last.Text != rules || last.Cache.Type != "ephemeral" || last.Cache.TTL != "1h" {
+			t.Errorf("check %d: lost the cacheable system instructions or their TTL", calls)
+		}
+		if strings.Contains(sent.Metadata.UserID, `"fallback_check":1`) != (calls == 1) {
+			t.Error("classifier fallback metadata changed")
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"type":"message","id":"msg_check","role":"assistant","content":[{"type":"text","text":"Synthetic verdict"}],"stop_reason":"end_turn","usage":{"input_tokens":2,"output_tokens":11}}`))}, nil
+	}))
+	defer client.Close()
+	credential := accounts.WithClaudeDeviceID(syntheticClaudeCredential(), strings.Repeat("b", 64))
+	headers := http.Header{"User-Agent": {"claude-cli/" + DefaultClaudeVersion + " (external, cli)"}, "X-App": {"cli"}, "X-Claude-Code-Session-Id": {session}, "Anthropic-Beta": {"prompt-caching-scope-2026-01-05"}}
+	for i, action := range actions {
+		userID := map[string]any{"device_id": strings.Repeat("a", 64), "account_uuid": "", "session_id": session}
+		if i == 0 {
+			userID["fallback_check"] = 1
+		}
+		encoded, err := json.Marshal(userID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := json.Marshal(map[string]any{
+			"model": "claude-opus-5-6", "max_tokens": 1024,
+			"metadata": map[string]string{"user_id": string(encoded)},
+			"system": []map[string]any{
+				{"type": "text", "text": "x-anthropic-billing-header: cc_version=2.1.293.abc; cc_entrypoint=cli; cch=abcde;"},
+				{"type": "text", "text": rules, "cache_control": map[string]string{"type": "ephemeral", "ttl": "1h"}},
+			},
+			"messages": []map[string]string{{"role": "user", "content": "<transcript>" + action + "</transcript>"}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, err := client.Messages(t.Context(), credential, body, headers)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			t.Fatal(response.StatusCode)
+		}
+	}
+	if calls != len(actions) {
+		t.Fatal("each action must receive its own review")
+	}
+}
+
+func TestClaudeFallbackCheckPreservesDisabledIdentityRewrite(t *testing.T) {
+	body := []byte(`{"metadata":{"user_id":"{\"device_id\":\"device\",\"session_id\":\"session\"}"}}`)
+	opts := ClaudeUserIDOptions{Mode: "off", DeviceID: "different", SessionID: "different", fallbackCheck: true}
+	updated, changed := RewriteClaudeUserID(body, opts)
+	if !changed || string(updated) != `{"metadata":{"user_id":"{\"device_id\":\"device\",\"session_id\":\"session\",\"fallback_check\":1}"}}` {
+		t.Fatal("expected only the original review marker to be restored")
+	}
+	if _, changed := RewriteClaudeUserID(updated, opts); changed {
+		t.Fatal("repeated rewrite should preserve the existing marker")
+	}
+	if _, changed := RewriteClaudeUserID([]byte(`{"messages":[]}`), opts); changed {
+		t.Fatal("disabled identity rewrite created metadata")
+	}
+}
+
 func TestClaudeOpus55UsesSupportedVersionAndAdaptiveThinking(t *testing.T) {
 	client := NewWithTransport(usageTransport(func(r *http.Request) (*http.Response, error) {
 		raw, err := io.ReadAll(r.Body)

@@ -187,6 +187,39 @@ func TestMessagesNativeJSONAndSSE(t *testing.T) {
 	}
 }
 
+func TestClaudeAutoModeReviewRoundTrip(t *testing.T) {
+	const beta = "dangerous-tool-use-2026-09-03"
+	const results = `"safeguard_results":[{"tool_use_id":"tool_synthetic","decision":"deny"}]`
+	f := newProviderFixture(t, "claude", func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Stream     bool            `json:"stream"`
+			Safeguards json.RawMessage `json:"safeguards"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+			return
+		}
+		if string(request.Safeguards) != `{"type":"synthetic_review"}` || !strings.Contains(r.Header.Get("Anthropic-Beta"), beta) {
+			t.Error("review request lost the safeguards field or its beta")
+		}
+		if request.Stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			events := strings.Replace(syntheticMessageEvents(), `"type":"message_delta",`, `"type":"message_delta",`+results+",", 1)
+			io.WriteString(w, "data: "+events+"\n\n")
+		} else {
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, "{"+results+","+syntheticMessage[1:])
+		}
+	})
+	for _, stream := range []string{"false", "true"} {
+		body := `{"model":"synthetic-model","stream":` + stream + `,"max_tokens":1024,"messages":[{"role":"user","content":"` + strings.Repeat("x", 1<<20) + `"}],"safeguards":{"type":"synthetic_review"}}`
+		response, raw := messageRequest(t, f, "POST", "/v1/messages", body, http.Header{"X-Api-Key": {f.secret}, "Anthropic-Beta": {"claude-code-20250219", beta}})
+		if response.StatusCode != http.StatusOK || !strings.Contains(raw, results) || !strings.Contains(raw, `"id":"tool_synthetic"`) {
+			t.Errorf("stream=%s: missing verdict or changed tool identity (HTTP %d)", stream, response.StatusCode)
+		}
+	}
+}
+
 func TestMessagesAuthenticationAndProtectedRouting(t *testing.T) {
 	f := newProviderFixture(t, "claude", func(w http.ResponseWriter, r *http.Request) { t.Error("unexpected upstream request") })
 	for _, tc := range []struct {
