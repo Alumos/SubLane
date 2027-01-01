@@ -59,7 +59,7 @@ func MaintainClaudeTokens(
 			if ctx.Err() != nil {
 				return
 			}
-			if row.Provider != "claude" || row.Status == "reauth_required" {
+			if row.Provider != "claude" || !row.Enabled || row.Status == "reauth_required" {
 				continue
 			}
 			if !ClaudeTokenNeedsRefresh(row.ExpiresAt, row.UpdatedAt, nowSec, cfg.TokenRefreshLeadSec, cfg.TokenKeepaliveSec) {

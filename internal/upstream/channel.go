@@ -141,7 +141,7 @@ func channelSession(headers http.Header, body []byte) string {
 }
 
 func (c *Client) executionTransport(credential accounts.Credential, headers http.Header, body []byte) *engineTransport {
-	var base http.RoundTripper = &boundTransport{base: c.inference.Transport, address: credential.ProxyURL, fingerprint: usesTLSFingerprint(credential)}
+	var base http.RoundTripper = &boundTransport{base: c.inference.Transport, address: credential.ProxyURL, fingerprint: usesTLSFingerprint(credential), accountKey: credential.AccountID}
 	if credential.Kind() == "openai" {
 		base = newChannelTransport(base, credential, channelSession(headers, body))
 	}

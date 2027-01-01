@@ -24,11 +24,21 @@ func WithProxyURL(ctx context.Context, address string) context.Context {
 }
 
 type tlsFingerprintKey struct{}
+type accountRouteKey struct{}
 
 // WithTLSFingerprint opts an outbound HTTPS request into Claude Code's uTLS handshake.
 // Synthetic test transports and plain HTTP requests automatically ignore this flag.
 func WithTLSFingerprint(ctx context.Context) context.Context {
 	return context.WithValue(ctx, tlsFingerprintKey{}, true)
+}
+
+// WithAccountRouteKey scopes a TLS-fingerprinted HTTP/1.1 connection pool and TLS 1.3 session
+// ticket cache to one upstream account so distinct accounts sharing a proxy never correlate.
+func WithAccountRouteKey(ctx context.Context, accountKey string) context.Context {
+	if accountKey == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, accountRouteKey{}, accountKey)
 }
 
 func hasTLSFingerprint(ctx context.Context) bool {
@@ -44,6 +54,9 @@ func usesTLSFingerprint(credential accounts.Credential) bool {
 func credentialContext(ctx context.Context, credential accounts.Credential) context.Context {
 	if usesTLSFingerprint(credential) {
 		ctx = context.WithValue(ctx, tlsFingerprintKey{}, true)
+		if credential.AccountID != "" {
+			ctx = WithAccountRouteKey(ctx, credential.AccountID)
+		}
 	}
 	return WithProxyURL(ctx, credential.ProxyURL)
 }
@@ -54,6 +67,7 @@ type boundTransport struct {
 	base        http.RoundTripper
 	address     string
 	fingerprint bool
+	accountKey  string
 }
 
 func (t *boundTransport) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -63,12 +77,16 @@ func (t *boundTransport) RoundTrip(request *http.Request) (*http.Response, error
 	ctx := WithProxyURL(request.Context(), t.address)
 	if t.fingerprint {
 		ctx = context.WithValue(ctx, tlsFingerprintKey{}, true)
+		if t.accountKey != "" {
+			ctx = WithAccountRouteKey(ctx, t.accountKey)
+		}
 	}
 	return t.base.RoundTrip(request.Clone(ctx))
 }
 
-// proxyTransport keeps a separate connection pool per proxy with LRU eviction. A request takes one
-// snapshot of the binding; an in-flight stream is never moved or replayed.
+// proxyTransport keeps a separate connection pool per proxy (and per Claude TLS-fingerprinted
+// account) with LRU eviction. A request takes one snapshot of the binding; an in-flight stream is
+// never moved or replayed.
 const maxCachedProxyRoutes = 64
 
 type proxyRouteEntry struct {
@@ -87,6 +105,7 @@ type proxyTransport struct {
 func (t *proxyTransport) RoundTrip(request *http.Request) (*http.Response, error) {
 	address, _ := request.Context().Value(proxyContextKey{}).(string)
 	fingerprint, _ := request.Context().Value(tlsFingerprintKey{}).(bool)
+	accountKey, _ := request.Context().Value(accountRouteKey{}).(string)
 	base, real := t.base.(*http.Transport)
 	// Only HTTPS through a real transport can carry a custom handshake; synthetic test transports
 	// and plain HTTP keep the ordinary route.
@@ -96,7 +115,11 @@ func (t *proxyTransport) RoundTrip(request *http.Request) (*http.Response, error
 	}
 	key := address
 	if fingerprint {
-		key = "tls|" + address
+		if accountKey != "" {
+			key = "tls|" + accountKey + "|" + address
+		} else {
+			key = "tls|" + address
+		}
 	}
 	// Fast path: check cached route before paying url.Parse overhead on every request.
 	t.mu.RLock()

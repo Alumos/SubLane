@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode/utf16"
+
+	"github.com/tidwall/gjson"
 )
 
 const (
@@ -49,36 +51,35 @@ func RewriteClaudeUAVersion(ua, version string) string {
 // Claude Code / ClaudeGate's exact sampling rule: once the first non-meta user message is found,
 // it stops immediately even if that message has no text block.
 func FirstClaudeUserText(messages json.RawMessage) string {
-	var list []struct {
-		Role    string          `json:"role"`
-		IsMeta  bool            `json:"isMeta"`
-		Content json.RawMessage `json:"content"`
-	}
-	if json.Unmarshal(messages, &list) != nil {
+	if len(messages) == 0 {
 		return ""
 	}
-	for _, msg := range list {
-		if msg.Role != "user" || msg.IsMeta {
-			continue
+	parsed := gjson.ParseBytes(messages)
+	if !parsed.IsArray() {
+		return ""
+	}
+	var found string
+	parsed.ForEach(func(_, msg gjson.Result) bool {
+		if msg.Get("role").Str != "user" || msg.Get("isMeta").Bool() {
+			return true
 		}
-		var plain string
-		if json.Unmarshal(msg.Content, &plain) == nil {
-			return plain
+		content := msg.Get("content")
+		if content.Type == gjson.String {
+			found = content.Str
+			return false
 		}
-		var blocks []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		}
-		if json.Unmarshal(msg.Content, &blocks) == nil {
-			for _, b := range blocks {
-				if b.Type == "text" {
-					return b.Text
+		if content.IsArray() {
+			content.ForEach(func(_, block gjson.Result) bool {
+				if block.Get("type").Str == "text" {
+					found = block.Get("text").Str
+					return false
 				}
-			}
+				return true
+			})
 		}
-		return ""
-	}
-	return ""
+		return false
+	})
+	return found
 }
 
 // ClaudeAttributionFingerprint computes the 3-hex-char attribution fingerprint:
@@ -158,10 +159,23 @@ func ApplyClaudeAttribution(body []byte, version, entrypoint string, inject bool
 	if json.Unmarshal(body, &root) != nil || root == nil {
 		return body, false
 	}
+	if !applyClaudeAttributionRoot(root, version, entrypoint, inject, isSubagent, prevReqID) {
+		return body, false
+	}
+	if out, err := json.Marshal(root); err == nil {
+		return out, true
+	}
+	return body, false
+}
+
+func applyClaudeAttributionRoot(root map[string]json.RawMessage, version, entrypoint string, inject bool, isSubagent bool, prevReqID string) bool {
+	if version == "" || root == nil {
+		return false
+	}
 	_, hasMessages := root["messages"]
 	_, hasSystem := root["system"]
 	if !hasMessages && !hasSystem {
-		return body, false
+		return false
 	}
 	messagesRaw := root["messages"]
 	fp := ClaudeAttributionFingerprint(messagesRaw, version)
@@ -173,22 +187,17 @@ func ApplyClaudeAttribution(body []byte, version, entrypoint string, inject bool
 			if IsClaudeAttributionText(sysStr) {
 				if updated, changed := replaceCCVersionInHeader(sysStr, version, fp); changed {
 					root["system"], _ = json.Marshal(updated)
-					if out, err := json.Marshal(root); err == nil {
-						return out, true
-					}
+					return true
 				}
-				return body, false
+				return false
 			}
 			if !inject {
-				return body, false
+				return false
 			}
 			headerBlock := map[string]string{"type": "text", "text": BuildClaudeAttributionHeader(messagesRaw, version, entrypoint, isSubagent, prevReqID)}
 			origBlock := map[string]string{"type": "text", "text": sysStr}
 			root["system"], _ = json.Marshal([]map[string]string{headerBlock, origBlock})
-			if out, err := json.Marshal(root); err == nil {
-				return out, true
-			}
-			return body, false
+			return true
 		}
 
 		var blocks []map[string]json.RawMessage
@@ -199,15 +208,13 @@ func ApplyClaudeAttribution(body []byte, version, entrypoint string, inject bool
 					if updated, changed := replaceCCVersionInHeader(t, version, fp); changed {
 						blocks[i]["text"], _ = json.Marshal(updated)
 						root["system"], _ = json.Marshal(blocks)
-						if out, err := json.Marshal(root); err == nil {
-							return out, true
-						}
+						return true
 					}
-					return body, false
+					return false
 				}
 			}
 			if !inject {
-				return body, false
+				return false
 			}
 			headerBlock := map[string]json.RawMessage{
 				"type": json.RawMessage(`"text"`),
@@ -215,10 +222,7 @@ func ApplyClaudeAttribution(body []byte, version, entrypoint string, inject bool
 			}
 			blocks = append([]map[string]json.RawMessage{headerBlock}, blocks...)
 			root["system"], _ = json.Marshal(blocks)
-			if out, err := json.Marshal(root); err == nil {
-				return out, true
-			}
-			return body, false
+			return true
 		}
 
 		var single map[string]json.RawMessage
@@ -228,36 +232,28 @@ func ApplyClaudeAttribution(body []byte, version, entrypoint string, inject bool
 				if updated, changed := replaceCCVersionInHeader(t, version, fp); changed {
 					single["text"], _ = json.Marshal(updated)
 					root["system"], _ = json.Marshal(single)
-					if out, err := json.Marshal(root); err == nil {
-						return out, true
-					}
+					return true
 				}
-				return body, false
+				return false
 			}
 			if !inject {
-				return body, false
+				return false
 			}
 			headerBlock := map[string]json.RawMessage{
 				"type": json.RawMessage(`"text"`),
 				"text": mustMarshalJSON(BuildClaudeAttributionHeader(messagesRaw, version, entrypoint, isSubagent, prevReqID)),
 			}
 			root["system"], _ = json.Marshal([]map[string]json.RawMessage{headerBlock, single})
-			if out, err := json.Marshal(root); err == nil {
-				return out, true
-			}
-			return body, false
+			return true
 		}
 	}
 
 	if !inject {
-		return body, false
+		return false
 	}
 	headerBlock := []map[string]string{{"type": "text", "text": BuildClaudeAttributionHeader(messagesRaw, version, entrypoint, isSubagent, prevReqID)}}
 	root["system"], _ = json.Marshal(headerBlock)
-	if out, err := json.Marshal(root); err == nil {
-		return out, true
-	}
-	return body, false
+	return true
 }
 
 func mustMarshalJSON(v any) json.RawMessage {
@@ -265,20 +261,65 @@ func mustMarshalJSON(v any) json.RawMessage {
 	return raw
 }
 
+var claudeBillingHeaderBytes = []byte(claudeBillingHeaderPrefix)
+
+// findBillingCCHSpan locates the cch=xxxxx; span inside the x-anthropic-billing-header block.
+// Anchoring on the billing header prevents corrupting user message text that contains "cch=xxxxx;"
+// (especially after map serialization places "messages" before "system").
+func findBillingCCHSpan(body []byte) (int, int, bool) {
+	offset := 0
+	for offset < len(body) {
+		idx := bytes.Index(body[offset:], claudeBillingHeaderBytes)
+		if idx < 0 {
+			break
+		}
+		start := offset + idx + len(claudeBillingHeaderBytes)
+		end := min(len(body), start+512)
+		if quote := bytes.IndexByte(body[start:end], '"'); quote >= 0 {
+			end = start + quote
+		}
+		if loc := claudeCCHValueRe.FindIndex(body[start:end]); loc != nil {
+			return start + loc[0], start + loc[1], true
+		}
+		offset = start
+	}
+	// Fallback only when no billing header prefix exists in synthetic snippets.
+	if bytes.Contains(body, claudeBillingHeaderBytes) {
+		return 0, 0, false
+	}
+	if loc := claudeCCHValueRe.FindIndex(body); loc != nil {
+		return loc[0], loc[1], true
+	}
+	return 0, 0, false
+}
+
 // ResignClaudeCCH recomputes the 5-hex-char xxHash64 CCH signature inside body if a cch=xxxxx;
 // field is present, matching CLIProxyAPI's claude_signing.go seed (0x4D659218E32A3268 & 0xFFFFF).
 // This keeps CCH valid whenever gateway-level attribution or metadata.user_id rewrites touch body.
 func ResignClaudeCCH(body []byte) []byte {
-	loc := claudeCCHValueRe.FindIndex(body)
-	if loc == nil {
+	start, end, ok := findBillingCCHSpan(body)
+	if !ok {
 		return body
 	}
 	placeholder := bytes.Clone(body)
-	copy(placeholder[loc[0]:loc[1]], "cch=00000;")
+	copy(placeholder[start:end], "cch=00000;")
 	hash := xxHash64WithSeed(placeholder, claudeCCHSeed) & 0xFFFFF
 	sig := fmt.Sprintf("cch=%05x;", hash)
-	copy(placeholder[loc[0]:loc[1]], sig)
+	copy(placeholder[start:end], sig)
 	return placeholder
+}
+
+// resignClaudeCCHInPlace updates the CCH signature without cloning when the caller owns body.
+func resignClaudeCCHInPlace(body []byte) []byte {
+	start, end, ok := findBillingCCHSpan(body)
+	if !ok {
+		return body
+	}
+	copy(body[start:end], "cch=00000;")
+	hash := xxHash64WithSeed(body, claudeCCHSeed) & 0xFFFFF
+	sig := fmt.Sprintf("cch=%05x;", hash)
+	copy(body[start:end], sig)
+	return body
 }
 
 // xxHash64WithSeed computes the standard 64-bit xxHash with an arbitrary seed (zero dependencies).

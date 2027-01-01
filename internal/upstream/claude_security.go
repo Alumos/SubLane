@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+
+	"github.com/tidwall/gjson"
 )
 
 // ClaudeGuardError represents a local anti-ban rejection before any bytes are sent upstream.
@@ -399,38 +401,46 @@ func inspectClaudeBodyIdentity(raw []byte) (bool, string) {
 }
 
 // AskedForClaudeClassifier reports whether the request payload contains a non-null "safeguards"
-// key (Claude Code Auto Mode server-side classifier).
+// key (Claude Code Auto Mode server-side classifier) without building a full Go DOM tree.
 func AskedForClaudeClassifier(raw []byte) bool {
 	if !bytes.Contains(raw, []byte(`"safeguards"`)) {
 		return false
 	}
-	var root any
-	if json.Unmarshal(raw, &root) != nil {
+	if !gjson.ValidBytes(raw) {
 		return false
 	}
-	return hasNonNullKey(root, "safeguards", 0)
+	return hasNonNullGJSONKey(gjson.ParseBytes(raw), "safeguards", 0)
 }
 
-func hasNonNullKey(node any, target string, depth int) bool {
-	if depth > 32 || node == nil {
+func hasNonNullGJSONKey(node gjson.Result, target string, depth int) bool {
+	if depth > 32 || !node.Exists() {
 		return false
 	}
-	switch v := node.(type) {
-	case map[string]any:
-		if val, ok := v[target]; ok && val != nil {
+	if node.IsObject() {
+		found := false
+		node.ForEach(func(k, val gjson.Result) bool {
+			if k.Str == target && val.Type != gjson.Null {
+				found = true
+				return false
+			}
+			if (val.IsObject() || val.IsArray()) && hasNonNullGJSONKey(val, target, depth+1) {
+				found = true
+				return false
+			}
 			return true
-		}
-		for _, child := range v {
-			if hasNonNullKey(child, target, depth+1) {
-				return true
+		})
+		return found
+	}
+	if node.IsArray() {
+		found := false
+		node.ForEach(func(_, elem gjson.Result) bool {
+			if (elem.IsObject() || elem.IsArray()) && hasNonNullGJSONKey(elem, target, depth+1) {
+				found = true
+				return false
 			}
-		}
-	case []any:
-		for _, elem := range v {
-			if hasNonNullKey(elem, target, depth+1) {
-				return true
-			}
-		}
+			return true
+		})
+		return found
 	}
 	return false
 }

@@ -542,15 +542,7 @@ func (t *engineTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		// Apply account Stainless profile without duplicating wire-cased headers, keep ?beta=true,
 		// enforce Content-Length framing, and apply attribution/user_id/session/CCH alignment.
 		r = applyClaudeWireHeaders(r, t.claudeProfile)
-		r = applyClaudeExecution(r, t.claudeExec, t.claudeDefaultVer)
-		if r.Method == http.MethodPost && r.URL.Path == "/v1/messages" && r.GetBody != nil {
-			if bodyReader, err := r.GetBody(); err == nil {
-				if snippet, err := io.ReadAll(io.LimitReader(bodyReader, 512<<10)); err == nil {
-					askedClassifier = AskedForClaudeClassifier(snippet)
-				}
-				_ = bodyReader.Close()
-			}
-		}
+		r, askedClassifier = applyClaudeExecution(r, t.claudeExec, t.claudeDefaultVer)
 	}
 	if t.grokVersion != "" && r.URL.Host == "cli-chat-proxy.grok.com" && strings.HasPrefix(r.URL.Path, "/v1/") {
 		// Apply the durable policy after the pinned SDK's obsolete headers, without mutating its request.

@@ -183,12 +183,28 @@ func RewriteClaudeUserID(body []byte, opts ClaudeUserIDOptions) ([]byte, bool) {
 	if (!rewriteIdentity && !opts.fallbackCheck) || len(body) == 0 {
 		return body, false
 	}
-	if mode == "" {
-		mode = "device"
-	}
 	var root map[string]json.RawMessage
 	if json.Unmarshal(body, &root) != nil || root == nil {
 		return body, false
+	}
+	if !rewriteClaudeUserIDRoot(root, opts) {
+		return body, false
+	}
+	out, err := json.Marshal(root)
+	if err != nil {
+		return body, false
+	}
+	return out, true
+}
+
+func rewriteClaudeUserIDRoot(root map[string]json.RawMessage, opts ClaudeUserIDOptions) bool {
+	mode := strings.ToLower(strings.TrimSpace(opts.Mode))
+	rewriteIdentity := mode != "off" && opts.DeviceID != ""
+	if (!rewriteIdentity && !opts.fallbackCheck) || root == nil {
+		return false
+	}
+	if mode == "" {
+		mode = "device"
 	}
 	var meta map[string]json.RawMessage
 	if rawMeta, ok := root["metadata"]; ok && len(rawMeta) > 0 && string(rawMeta) != "null" {
@@ -213,7 +229,7 @@ func RewriteClaudeUserID(body []byte, opts ClaudeUserIDOptions) ([]byte, bool) {
 	switch {
 	case !rewriteIdentity:
 		if !valid {
-			return body, false
+			return false
 		}
 		ordered = pairs
 	case valid:
@@ -263,15 +279,11 @@ func RewriteClaudeUserID(body []byte, opts ClaudeUserIDOptions) ([]byte, bool) {
 	}
 	nextUserID := marshalOrderedJSONObject(ordered)
 	if hasExisting && nextUserID == existingUserID {
-		return body, false
+		return false
 	}
 	meta["user_id"] = mustMarshalJSON(nextUserID)
 	root["metadata"], _ = json.Marshal(meta)
-	out, err := json.Marshal(root)
-	if err != nil {
-		return body, false
-	}
-	return out, true
+	return true
 }
 
 // ClaudeExecutionOptions carries per-request Claude anti-ban policy & resolved identity into upstream.
@@ -304,10 +316,11 @@ func ClaudeExecutionFromContext(ctx context.Context) (ClaudeExecutionOptions, bo
 
 // applyClaudeExecution enforces monotonic cc_version + attribution fingerprint + User-Agent sync,
 // session_id alignment, ordered metadata.user_id rewriting, and final 5-hex CCH re-signing right
-// before the request leaves for api.anthropic.com.
-func applyClaudeExecution(r *http.Request, exec *ClaudeExecutionOptions, fallbackVer string) *http.Request {
+// before the request leaves for api.anthropic.com. It parses and marshals the body at most once
+// and reports whether the payload requests the Auto Mode classifier without re-reading r.Body.
+func applyClaudeExecution(r *http.Request, exec *ClaudeExecutionOptions, fallbackVer string) (*http.Request, bool) {
 	if exec == nil {
-		return r
+		return r, false
 	}
 	r = r.Clone(r.Context())
 	ua := getHeaderCI(r.Header, "User-Agent")
@@ -328,40 +341,50 @@ func applyClaudeExecution(r *http.Request, exec *ClaudeExecutionOptions, fallbac
 		setDedupHeader(r.Header, "X-Claude-Code-Session-Id", exec.SessionID)
 	}
 	if r.Method != http.MethodPost || r.Body == nil || r.Body == http.NoBody {
-		return r
+		return r, false
 	}
 	if r.URL == nil || (r.URL.Path != "/v1/messages" && r.URL.Path != "/v1/messages/count_tokens") {
-		return r
+		return r, false
 	}
 	raw, err := io.ReadAll(r.Body)
 	if err != nil {
-		return r
+		return r, false
 	}
 	_ = r.Body.Close()
 
+	askedClassifier := false
 	if r.URL.Path == "/v1/messages" {
-		if updated, ok := ApplyClaudeAttribution(raw, ver, exec.Config.Entrypoint, exec.Config.AttributionHeader, exec.IsSubagent, exec.PrevRequestID); ok {
-			raw = updated
-		}
-		if updated, ok := RewriteClaudeUserID(raw, ClaudeUserIDOptions{
-			Mode:          exec.Config.RewriteUserID,
-			DeviceID:      exec.DeviceID,
-			AccountUUID:   exec.AccountUUID,
-			SessionID:     exec.SessionID,
-			fallbackCheck: exec.fallbackCheck,
-		}); ok {
-			raw = updated
+		if len(raw) > 0 {
+			var root map[string]json.RawMessage
+			if json.Unmarshal(raw, &root) == nil && root != nil {
+				changed := applyClaudeAttributionRoot(root, ver, exec.Config.Entrypoint, exec.Config.AttributionHeader, exec.IsSubagent, exec.PrevRequestID)
+				if rewriteClaudeUserIDRoot(root, ClaudeUserIDOptions{
+					Mode:          exec.Config.RewriteUserID,
+					DeviceID:      exec.DeviceID,
+					AccountUUID:   exec.AccountUUID,
+					SessionID:     exec.SessionID,
+					fallbackCheck: exec.fallbackCheck,
+				}) {
+					changed = true
+				}
+				if changed {
+					if out, marshalErr := json.Marshal(root); marshalErr == nil {
+						raw = out
+					}
+				}
+			}
 		}
 		// Always re-sign cch= whenever present because earlier gateway stages (stego stripping,
 		// model prefix normalization, prompt_cache_key removal) may have already altered raw bytes.
 		if bytes.Contains(raw, []byte("cch=")) {
-			raw = ResignClaudeCCH(raw)
+			raw = resignClaudeCCHInPlace(raw)
 		}
+		askedClassifier = AskedForClaudeClassifier(raw)
 	}
 	r.Body = io.NopCloser(bytes.NewReader(raw))
 	r.ContentLength = int64(len(raw))
 	r.GetBody = func() (io.ReadCloser, error) {
 		return io.NopCloser(bytes.NewReader(raw)), nil
 	}
-	return r
+	return r, askedClassifier
 }

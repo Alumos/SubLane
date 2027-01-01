@@ -125,6 +125,9 @@ func (c *Client) providerTokens(ctx context.Context, provider, code, state, veri
 	baseCtx := WithProxyURL(ctx, old.ProxyURL)
 	if provider == "claude" {
 		baseCtx = WithTLSFingerprint(baseCtx)
+		if old.AccountID != "" {
+			baseCtx = WithAccountRouteKey(baseCtx, old.AccountID)
+		}
 	}
 	ctx, cancel := context.WithTimeout(baseCtx, 30*time.Second)
 	defer cancel()

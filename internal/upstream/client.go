@@ -200,6 +200,11 @@ func (c *Client) tokens(ctx context.Context, form url.Values, old accounts.Crede
 	}
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	request.Header.Set("Accept", "application/json")
+	platform := old.Profile.Platform
+	if platform == "" {
+		platform = accounts.CodexDefaultPlatform
+	}
+	request.Header.Set("User-Agent", "codex_cli_rs/"+c.codexVersion()+" "+platform)
 	response, err := c.http.Do(request)
 	if err != nil {
 		return accounts.Credential{}, ErrUpstream
