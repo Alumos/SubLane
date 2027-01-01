@@ -146,6 +146,7 @@ func (s *sessionText) decode(raw []byte, claudeSystem bool) error {
 	if json.Unmarshal(raw, &parts) != nil {
 		return nil
 	}
+	var fallback string
 	for i, part := range parts {
 		var piece string
 		if json.Unmarshal(part.Text, &piece) == nil {
@@ -153,11 +154,22 @@ func (s *sessionText) decode(raw []byte, claudeSystem bool) error {
 			if claudeSystem && i == 0 && upstream.IsClaudeAttributionText(piece) {
 				continue
 			}
+			// Skip leading dynamic <system-reminder> blocks in user messages when a real prompt block
+			// follows, so unrelated conversations do not collide on identical 100-byte reminder headers.
+			if !claudeSystem && len(*s) == 0 && strings.HasPrefix(strings.TrimSpace(piece), "<system-reminder>") {
+				if fallback == "" {
+					fallback = piece[:min(100, len(piece))]
+				}
+				continue
+			}
 			*s += sessionText(piece[:min(100-len(*s), len(piece))])
 			if len(*s) == 100 {
 				break
 			}
 		}
+	}
+	if len(*s) == 0 && fallback != "" {
+		*s = sessionText(fallback)
 	}
 	return nil
 }

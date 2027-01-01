@@ -888,6 +888,26 @@ export const en = {
   groupAllowedModels: 'Allowed model IDs',
   groupModelsHint:
     'One exact model ID per line, up to 100. Use IDs from /v1/models without a provider prefix. Existing provider-specific rules retain their scope; wildcards are not supported.',
+  groupModelPickerLabel: 'Available models from selected resources',
+  groupModelPickerSearch: 'Filter models',
+  groupModelPickerAllProviders: 'All providers',
+  groupModelPickerSelectAll: 'Select visible',
+  groupModelPickerClearAll: 'Clear',
+  groupModelPickerSelectedCount: '{{count}} / {{max}} selected',
+  groupModelPickerLoading: 'Loading discovered models…',
+  groupModelPickerLoadFailed:
+    'Could not load discovered models. You can still enter model IDs below.',
+  groupModelPickerNoResources:
+    'Select at least one subscription account or API channel to pick from its discovered models.',
+  groupModelPickerEmpty:
+    'No discovered models yet for the selected resources. Verify an account or enter model IDs below.',
+  groupModelPickerNoMatch: 'No models match the current filter.',
+  groupModelPickerUnknownResources:
+    'Some selected resources have not synced a model catalog yet.',
+  groupModelPickerCustom: 'Custom or unlisted models',
+  groupModelPickerLimitReached: 'Maximum of {{max}} allowed models reached.',
+  groupAccountsAllCategories: 'All categories',
+  groupAccountsUncategorized: 'Uncategorized',
   groupNoModels: 'No models are allowed while this list is empty.',
   groupAllModelsHint:
     'All models available through this group can be used, including models added later.',
@@ -928,6 +948,7 @@ export const en = {
   auditAccountCreate: 'Added upstream account',
   auditAccountAuthorize: 'Updated account credentials',
   auditAccountUpdate: 'Changed account status',
+  auditAccountReorder: 'Reordered subscription accounts',
   auditAccountDelete: 'Deleted upstream account',
   auditAccountConcurrency: 'Changed account concurrency',
   auditAccountResume: 'Cleared account cooldown',
@@ -1687,6 +1708,27 @@ export const en = {
   chooseGroup: 'Choose a resource group',
   clientGuideAction: 'Setup guide',
   accountScheduling: 'Scheduling settings',
+  accountCategory: 'Category',
+  accountCategoryAction: 'Set category',
+  accountCategoryDescription:
+    'Assign a category to organize subscription accounts. Leave blank to clear.',
+  accountCategoryPlaceholder: 'e.g. Work, Personal, Backup',
+  accountCategoryExisting: 'Existing categories',
+  accountCategoryClear: 'Clear category',
+  accountCategorySave: 'Save category',
+  accountCategorySaveFailed:
+    'Could not update account category. Check the value and try again.',
+  accountCategoryAll: 'All',
+  accountCategoryUncategorized: 'Uncategorized',
+  accountCategoryEmpty: 'No accounts in this category.',
+  accountReorder: 'Reorder',
+  accountReorderDone: 'Done',
+  accountReorderHint:
+    'Drag cards or use the arrow buttons to set your preferred display order.',
+  accountMoveUp: 'Move {{name}} up',
+  accountMoveDown: 'Move {{name}} down',
+  accountDragHandle: 'Drag {{name}} to reorder',
+  accountReorderFailed: 'Could not save account order. Try again.',
   accountConcurrencyLimit: 'Concurrent model requests',
   accountConcurrencyHint:
     'Allow 1–1,000 active model requests for this account across all groups. New accounts default to 30. Workspace capacity and queue settings also apply. Lowering the limit lets existing requests finish.',

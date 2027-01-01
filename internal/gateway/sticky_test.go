@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/murongg/SubLane/internal/groups"
@@ -267,5 +269,26 @@ func TestNormalizedBindingsSurviveOptOut(t *testing.T) {
 	var count int
 	if err := s.db.QueryRow("SELECT count(*) FROM account_affinity WHERE session_hash=?", normalized[:]).Scan(&count); err != nil || count != 0 {
 		t.Fatal("opt-out created a normalized binding", count, err)
+	}
+}
+
+func TestMessageSessionSkipsLeadingSystemReminderBlocks(t *testing.T) {
+	reminder := "<system-reminder>" + strings.Repeat(" dynamic-context ", 10) + "</system-reminder>"
+	build := func(reminderText, prompt string) string {
+		var input map[string]json.RawMessage
+		raw := `{"model":"claude-sonnet-4-5","system":"Be concise","messages":[{"role":"user","content":[{"type":"text","text":` + strconv.Quote(reminderText) + `},{"type":"text","text":` + strconv.Quote(prompt) + `}]}]}`
+		if err := json.Unmarshal([]byte(raw), &input); err != nil {
+			t.Fatal(err)
+		}
+		return messageSession(input, Messages)
+	}
+	a1 := build(reminder, "Refactor parser module")
+	a2 := build("<system-reminder>Today's date changed</system-reminder>", "Refactor parser module")
+	b1 := build(reminder, "Audit SQL migrations")
+	if a1 == "" || a1 != a2 {
+		t.Fatalf("dynamic reminder changed session hash: %q vs %q", a1, a2)
+	}
+	if a1 == b1 {
+		t.Fatalf("distinct conversations collided on identical reminder prefix: %q", a1)
 	}
 }

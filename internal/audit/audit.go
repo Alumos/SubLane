@@ -78,7 +78,7 @@ var actions = map[string]string{
 	"invitation.create": "invitation",
 	"user.password":     "user", "user.recover": "user",
 	"user.totp_enable": "user", "user.totp_disable": "user", "user.recovery_codes": "user", "user.passkey_add": "user", "user.passkey_delete": "user",
-	"account.create": "account", "account.authorize": "account", "account.update": "account", "account.delete": "account", "account.concurrency": "account", "account.resume": "account",
+	"account.create": "account", "account.authorize": "account", "account.update": "account", "account.reorder": "account", "account.delete": "account", "account.concurrency": "account", "account.resume": "account",
 	"account.proxy": "account", "proxy.create": "proxy", "proxy.update": "proxy", "proxy.delete": "proxy", "proxy.import": "proxy", "proxy.prune": "proxy",
 	"account.reset_settings": "account", "account.reset_use": "account",
 	"account.fingerprint": "account", "account.fingerprint_reset": "account", "account.share_device": "account",

@@ -27,6 +27,7 @@ func (h *groupHTTP) register(router chi.Router) {
 	})
 	router.Get("/", h.list)
 	router.Post("/", h.create)
+	router.Get("/models/options", h.modelOptions)
 	router.Get("/{id}", h.get)
 	router.Get("/{id}/members", h.poolMembers)
 	router.Get("/{id}/models", h.catalog)
@@ -43,6 +44,18 @@ func (h *groupHTTP) list(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"groups": values})
+}
+func (h *groupHTTP) modelOptions(w http.ResponseWriter, r *http.Request) {
+	if h.gateway == nil {
+		writeJSON(w, 503, map[string]string{"error": "unavailable"})
+		return
+	}
+	resources, err := h.gateway.WorkspaceResourceModels(r.Context())
+	if err != nil {
+		groupError(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"resources": resources})
 }
 func (h *groupHTTP) get(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)

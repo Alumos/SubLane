@@ -138,3 +138,20 @@ func TestPickMonotonicVersionNeverRegresses(t *testing.T) {
 		t.Fatalf("UA rewrite failed: %q", got)
 	}
 }
+
+func TestResignClaudeCCHAnchorsOnBillingHeaderNotUserMessage(t *testing.T) {
+	// After map serialization, "messages" precedes "system" alphabetically.
+	// A user message containing literal "cch=abcde;" must never be mutated by ResignClaudeCCH.
+	raw := []byte(`{"messages":[{"role":"user","content":"debug log cch=abcde; do not touch"}],"model":"claude-sonnet-4-5","system":[{"text":"x-anthropic-billing-header: cc_version=2.1.300.123; cc_entrypoint=cli; cch=00000;","type":"text"}]}`)
+	signed := ResignClaudeCCH(raw)
+	if !strings.Contains(string(signed), `"content":"debug log cch=abcde; do not touch"`) {
+		t.Fatalf("user message text was corrupted: %s", string(signed))
+	}
+	if strings.Contains(string(signed), "cch=00000;") {
+		t.Fatalf("billing header cch placeholder was not signed: %s", string(signed))
+	}
+	// Idempotent re-signing keeps identical bytes.
+	if string(ResignClaudeCCH(signed)) != string(signed) {
+		t.Fatalf("ResignClaudeCCH was not idempotent")
+	}
+}

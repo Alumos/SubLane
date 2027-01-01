@@ -103,3 +103,82 @@ func TestAccountManagementIsAdministratorOnlyAndNeverReturnsTokens(t *testing.T)
 		t.Fatal("origin protection lost")
 	}
 }
+
+func TestAccountCategoryAndReorderEndpoints(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	db, err := storage.Open(ctx, filepath.Join(dir, "accounts.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	identity, err := auth.New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cipher, err := vault.Open(filepath.Join(dir, "key"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := New(Options{Auth: identity, Accounts: accounts.New(db, cipher), Ping: db.PingContext})
+	origin := "http://example.test"
+	setup := request(h, "POST", "/api/auth/setup", origin, map[string]string{"username": "owner-test", "password": "owner pass 42", "workspace_name": "Synthetic workspace"}, nil)
+	owner := setup.Result().Cookies()[0]
+	input := map[string]string{"username": "member-test", "password": "member pass 42"}
+	if result := request(h, "POST", "/api/members", origin, input, owner); result.Code != 201 {
+		t.Fatal(result.Code)
+	}
+	member := request(h, "POST", "/api/auth/login", origin, input, nil).Result().Cookies()[0]
+	importOne := func(name, acctID string) accounts.Account {
+		t.Helper()
+		payload := map[string]string{
+			"name":      name,
+			"auth_json": `{"tokens":{"access_token":"synthetic-secret-` + acctID + `","refresh_token":"synthetic-refresh-` + acctID + `","account_id":"` + acctID + `"}}`,
+		}
+		res := request(h, "POST", "/api/accounts/import", origin, payload, owner)
+		if res.Code != 201 {
+			t.Fatalf("import %s: %d %s", name, res.Code, res.Body.String())
+		}
+		var acc accounts.Account
+		if err := json.Unmarshal(res.Body.Bytes(), &acc); err != nil {
+			t.Fatal(err)
+		}
+		return acc
+	}
+	first := importOne("Alpha", "acct-alpha")
+	second := importOne("Beta", "acct-beta")
+
+	// Member cannot update category or reorder.
+	if res := request(h, "PATCH", "/api/accounts/"+first.ID, origin, map[string]string{"category": "Work"}, member); res.Code != 403 {
+		t.Fatalf("member set category: %d", res.Code)
+	}
+	if res := request(h, "PUT", "/api/accounts/order", origin, map[string]any{"account_ids": []string{first.ID, second.ID}}, member); res.Code != 403 {
+		t.Fatalf("member reordered accounts: %d", res.Code)
+	}
+
+	// Owner sets category without changing enabled state.
+	catRes := request(h, "PATCH", "/api/accounts/"+first.ID, origin, map[string]string{"category": "Work"}, owner)
+	if catRes.Code != 200 {
+		t.Fatalf("set category failed: %d %s", catRes.Code, catRes.Body.String())
+	}
+	var updated accounts.Account
+	if err := json.Unmarshal(catRes.Body.Bytes(), &updated); err != nil || updated.Category != "Work" || !updated.Enabled {
+		t.Fatalf("unexpected updated account: %+v err=%v", updated, err)
+	}
+
+	// Owner reorders accounts and listing reflects new order.
+	orderRes := request(h, "PUT", "/api/accounts/order", origin, map[string]any{"account_ids": []string{first.ID, second.ID}}, owner)
+	if orderRes.Code != 200 {
+		t.Fatalf("reorder failed: %d %s", orderRes.Code, orderRes.Body.String())
+	}
+	listed := request(h, "GET", "/api/accounts", "", nil, owner)
+	var listBody struct {
+		Accounts []accounts.Account `json:"accounts"`
+	}
+	if listed.Code != 200 || json.Unmarshal(listed.Body.Bytes(), &listBody) != nil || len(listBody.Accounts) != 2 {
+		t.Fatalf("unexpected list: %d %s", listed.Code, listed.Body.String())
+	}
+	if listBody.Accounts[0].ID != first.ID || listBody.Accounts[1].ID != second.ID || listBody.Accounts[0].Category != "Work" {
+		t.Fatalf("order/category not persisted: %+v", listBody.Accounts)
+	}
+}

@@ -77,6 +77,53 @@ func (q *Queries) ListGroupCatalogs(ctx context.Context, groupID int64) ([]ListG
 	return items, nil
 }
 
+const listTenantCatalogs = `-- name: ListTenantCatalogs :many
+SELECT id, provider, enabled, status, models_snapshot, models_revision
+FROM accounts
+WHERE tenant_id = ?1
+ORDER BY CASE WHEN sort_order > 0 THEN 0 ELSE 1 END, sort_order ASC, created_at DESC, id DESC
+LIMIT 100
+`
+
+type ListTenantCatalogsRow struct {
+	ID             string
+	Provider       string
+	Enabled        bool
+	Status         string
+	ModelsSnapshot []byte
+	ModelsRevision int64
+}
+
+func (q *Queries) ListTenantCatalogs(ctx context.Context, tenantID int64) ([]ListTenantCatalogsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listTenantCatalogs, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListTenantCatalogsRow{}
+	for rows.Next() {
+		var i ListTenantCatalogsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Provider,
+			&i.Enabled,
+			&i.Status,
+			&i.ModelsSnapshot,
+			&i.ModelsRevision,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const saveAccountCatalog = `-- name: SaveAccountCatalog :execrows
 UPDATE accounts SET models_snapshot = ?1
 WHERE id = ?2 AND models_revision = ?3

@@ -56,6 +56,14 @@ const choicesSchema = z.object({
 const grantsSchema = z.object({
   group_ids: z.array(z.number().int().positive()).max(32),
 })
+const resourceModelsSchema = z.object({
+  id: z.string().min(1),
+  provider: z.string().min(1),
+  known: z.boolean(),
+  models: z.array(z.string().min(1).max(160)).max(512).default([]),
+  hidden_models: z.array(z.string().min(1).max(160)).max(512).default([]),
+})
+export type ResourceModels = z.infer<typeof resourceModelsSchema>
 export type Group = z.infer<typeof groupSchema>
 export type GroupDetail = z.infer<typeof detailSchema>
 export const groupOptions = queryOptions({
@@ -64,6 +72,16 @@ export const groupOptions = queryOptions({
     request('/api/groups', z.object({ groups: z.array(groupSchema).max(32) }), {
       signal,
     }),
+})
+export const groupModelOptions = queryOptions({
+  queryKey: ['group-model-options'],
+  queryFn: ({ signal }) =>
+    request(
+      '/api/groups/models/options',
+      z.object({ resources: z.array(resourceModelsSchema).max(100) }),
+      { signal },
+    ),
+  staleTime: 15_000,
 })
 export function groupDetails(id: number, signal?: AbortSignal) {
   return request(`/api/groups/${id}`, detailSchema, { signal })

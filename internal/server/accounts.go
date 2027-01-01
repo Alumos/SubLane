@@ -29,6 +29,7 @@ func (h *accountHTTP) register(router chi.Router) {
 		accounts.Use(h.available)
 		accounts.Get("/", h.list)
 		accounts.Get("/runtime", h.runtime)
+		accounts.Put("/order", h.reorder)
 		accounts.Patch("/{id}/limits", h.limits)
 		accounts.Put("/{id}/proxy", h.bindProxy)
 		accounts.Get("/{id}/fingerprint", h.fingerprint)
@@ -362,24 +363,40 @@ func (h *accountHTTP) cancelOAuth(w http.ResponseWriter, r *http.Request) {
 
 func (h *accountHTTP) setEnabled(w http.ResponseWriter, r *http.Request) {
 	var input struct {
-		Enabled *bool `json:"enabled"`
+		Enabled  *bool   `json:"enabled"`
+		Category *string `json:"category"`
 	}
 	if !decodeJSON(w, r, &input) {
 		return
 	}
-	if input.Enabled == nil {
+	if input.Enabled == nil && input.Category == nil {
 		accountError(w, accounts.ErrInput)
 		return
 	}
-	row, err := h.service.SetEnabled(r.Context(), chi.URLParam(r, "id"), *input.Enabled)
+	row, err := h.service.Update(r.Context(), chi.URLParam(r, "id"), input.Enabled, input.Category)
 	if err != nil {
 		accountError(w, err)
 		return
 	}
 	writeJSON(w, 200, row)
-	if h.gateway != nil && row.Enabled {
+	if h.gateway != nil && input.Enabled != nil && row.Enabled {
 		_, _ = h.gateway.AccountCatalog(r.Context(), row.ID, false)
 	}
+}
+
+func (h *accountHTTP) reorder(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		AccountIDs []string `json:"account_ids"`
+	}
+	if !decodeJSONLimit(w, r, &input, 16<<10) {
+		return
+	}
+	subscriptions, err := h.service.Reorder(r.Context(), input.AccountIDs)
+	if err != nil {
+		accountError(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"accounts": subscriptions})
 }
 
 func (h *accountHTTP) bindProxy(w http.ResponseWriter, r *http.Request) {

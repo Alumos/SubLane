@@ -223,3 +223,83 @@ func TestRejectsOfficialAPIKeysAndInvalidImports(t *testing.T) {
 		t.Fatal("untrusted endpoint imported")
 	}
 }
+
+func TestAccountCategoryAndManualReorder(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	db, err := storage.Open(ctx, filepath.Join(dir, "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	seedInitialTenant(t, db)
+	key, err := vault.Open(filepath.Join(dir, "key"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := New(db, key)
+	makeAccount := func(name, acctID string) Account {
+		t.Helper()
+		raw := []byte(`{"access_token":"synthetic-access-` + acctID + `","refresh_token":"synthetic-refresh-` + acctID + `","account_id":"` + acctID + `"}`)
+		acc, err := service.Import(ctx, name, raw, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return acc
+	}
+	a1 := makeAccount("First", "acct-1")
+	a2 := makeAccount("Second", "acct-2")
+	a3 := makeAccount("Third", "acct-3")
+
+	// Category validation and persistence.
+	if _, err := service.SetCategory(ctx, a1.ID, strings.Repeat("x", 33)); !errors.Is(err, ErrInput) {
+		t.Fatalf("expected ErrInput for oversized category, got %v", err)
+	}
+	if _, err := service.SetCategory(ctx, a1.ID, "bad\ncat"); !errors.Is(err, ErrInput) {
+		t.Fatalf("expected ErrInput for control char category, got %v", err)
+	}
+	updated, err := service.SetCategory(ctx, a1.ID, "  Team Primary  ")
+	if err != nil || updated.Category != "Team Primary" {
+		t.Fatalf("unexpected category update: %+v err=%v", updated, err)
+	}
+	cleared, err := service.SetCategory(ctx, a1.ID, "   ")
+	if err != nil || cleared.Category != "" {
+		t.Fatalf("expected cleared category: %+v err=%v", cleared, err)
+	}
+	if _, err := service.Update(ctx, a2.ID, nil, nil); !errors.Is(err, ErrInput) {
+		t.Fatalf("expected ErrInput when no fields provided, got %v", err)
+	}
+
+	// Reorder validation and persistence.
+	if _, err := service.Reorder(ctx, []string{}); !errors.Is(err, ErrInput) {
+		t.Fatalf("expected ErrInput for empty reorder, got %v", err)
+	}
+	if _, err := service.Reorder(ctx, []string{a1.ID, a1.ID}); !errors.Is(err, ErrInput) {
+		t.Fatalf("expected ErrInput for duplicate reorder IDs, got %v", err)
+	}
+	if _, err := service.Reorder(ctx, []string{"missing-id"}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for unknown ID, got %v", err)
+	}
+	reordered, err := service.Reorder(ctx, []string{a2.ID, a3.ID, a1.ID})
+	if err != nil || len(reordered) != 3 {
+		t.Fatalf("reorder failed: %+v err=%v", reordered, err)
+	}
+	if reordered[0].ID != a2.ID || reordered[1].ID != a3.ID || reordered[2].ID != a1.ID {
+		t.Fatalf("unexpected order after reorder: %v %v %v", reordered[0].ID, reordered[1].ID, reordered[2].ID)
+	}
+	listed, err := service.List(ctx)
+	if err != nil || len(listed) != 3 {
+		t.Fatalf("list failed: %v", err)
+	}
+	if listed[0].ID != a2.ID || listed[1].ID != a3.ID || listed[2].ID != a1.ID {
+		t.Fatalf("persisted order mismatch: %v %v %v", listed[0].ID, listed[1].ID, listed[2].ID)
+	}
+	// Partial reorder keeps omitted accounts after specified ones in existing relative order.
+	partial, err := service.Reorder(ctx, []string{a1.ID})
+	if err != nil || len(partial) != 3 {
+		t.Fatalf("partial reorder failed: %v", err)
+	}
+	if partial[0].ID != a1.ID || partial[1].ID != a2.ID || partial[2].ID != a3.ID {
+		t.Fatalf("partial reorder mismatch: %v %v %v", partial[0].ID, partial[1].ID, partial[2].ID)
+	}
+}

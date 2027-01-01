@@ -138,3 +138,16 @@ func TestProxyConnectionPoolsRemainBoundedAfterAddressChanges(t *testing.T) {
 		t.Fatalf("retained %d proxy connection pools", len(transport.routes))
 	}
 }
+
+func TestTLSFingerprintRoutesIsolateDistinctAccounts(t *testing.T) {
+	// Verify distinct Claude accounts sharing a proxy exit get distinct TLS-fingerprinted pools.
+	credA := accounts.Credential{Provider: "claude", AccountID: "acct-a", ProxyURL: "http://127.0.0.1:8080", Identity: accounts.ClientIdentity{TLS: true}}
+	credB := accounts.Credential{Provider: "claude", AccountID: "acct-b", ProxyURL: "http://127.0.0.1:8080", Identity: accounts.ClientIdentity{TLS: true}}
+	ctxA := credentialContext(context.Background(), credA)
+	ctxB := credentialContext(context.Background(), credB)
+	keyA, _ := ctxA.Value(accountRouteKey{}).(string)
+	keyB, _ := ctxB.Value(accountRouteKey{}).(string)
+	if !hasTLSFingerprint(ctxA) || !hasTLSFingerprint(ctxB) || keyA != "acct-a" || keyB != "acct-b" || keyA == keyB {
+		t.Fatalf("expected isolated TLS account route keys: A=%q B=%q", keyA, keyB)
+	}
+}

@@ -42,6 +42,7 @@ export const auditActions: Record<string, keyof typeof en> = {
   'account.create': 'auditAccountCreate',
   'account.authorize': 'auditAccountAuthorize',
   'account.update': 'auditAccountUpdate',
+  'account.reorder': 'auditAccountReorder',
   'account.delete': 'auditAccountDelete',
   'account.concurrency': 'auditAccountConcurrency',
   'account.resume': 'auditAccountResume',

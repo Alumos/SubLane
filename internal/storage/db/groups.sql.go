@@ -405,6 +405,47 @@ func (q *Queries) ListGroupModels(ctx context.Context, groupID int64) ([]string,
 	return items, nil
 }
 
+const listGroupResourceKinds = `-- name: ListGroupResourceKinds :many
+SELECT ga.account_id, a.provider
+FROM group_accounts ga
+JOIN accounts a ON a.id = ga.account_id
+WHERE ga.group_id = ?1 AND a.tenant_id = ?2
+ORDER BY ga.account_id
+`
+
+type ListGroupResourceKindsParams struct {
+	GroupID  int64
+	TenantID int64
+}
+
+type ListGroupResourceKindsRow struct {
+	AccountID string
+	Provider  string
+}
+
+func (q *Queries) ListGroupResourceKinds(ctx context.Context, arg ListGroupResourceKindsParams) ([]ListGroupResourceKindsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listGroupResourceKinds, arg.GroupID, arg.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListGroupResourceKindsRow{}
+	for rows.Next() {
+		var i ListGroupResourceKindsRow
+		if err := rows.Scan(&i.AccountID, &i.Provider); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listGroups = `-- name: ListGroups :many
 SELECT g.id, g.name, g.enabled, g.created_at, g.updated_at, g.restricted_models, g.tenant_id, g.routing_preference, g.allow_api_fallback, g.session_sticky, g.deleted_at, g.quota_failover, (SELECT count(*) FROM group_accounts a WHERE a.group_id=g.id) AS account_count,
 (SELECT count(*) FROM group_accounts ga JOIN accounts a ON a.id=ga.account_id WHERE ga.group_id=g.id AND a.provider!='openai') AS subscription_count,
