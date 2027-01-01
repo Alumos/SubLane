@@ -32,6 +32,8 @@ type Account struct {
 	FingerprintMode string
 	FingerprintSeed *string
 	TlsFingerprint  bool
+	Category        string
+	SortOrder       int64
 }
 
 type AccountGroup struct {

@@ -5,9 +5,10 @@ SELECT count(*) FROM accounts WHERE tenant_id = sqlc.arg(tenant_id);
 SELECT count(*) FROM accounts;
 
 -- name: ListAccounts :many
-SELECT id, provider, name, email, plan, enabled, status, expires_at, created_at, updated_at, max_concurrency, proxy_id,
+SELECT id, provider, name, email, plan, enabled, status, expires_at, created_at, updated_at, max_concurrency, proxy_id, category, sort_order,
  (SELECT count(*) FROM group_accounts ga WHERE ga.account_id=accounts.id) AS group_count
-FROM accounts WHERE tenant_id = sqlc.arg(tenant_id) ORDER BY created_at DESC, id DESC LIMIT 100;
+FROM accounts WHERE tenant_id = sqlc.arg(tenant_id)
+ORDER BY CASE WHEN sort_order > 0 THEN 0 ELSE 1 END, sort_order ASC, created_at DESC, id DESC LIMIT 100;
 
 -- name: GetAccount :one
 SELECT * FROM accounts WHERE id = sqlc.arg(id) AND tenant_id = sqlc.arg(tenant_id);
@@ -34,6 +35,14 @@ DELETE FROM accounts WHERE id = sqlc.arg(id) AND tenant_id = sqlc.arg(tenant_id)
 
 -- name: RenameAccount :exec
 UPDATE accounts SET name = sqlc.arg(name), updated_at = sqlc.arg(updated_at) WHERE id = sqlc.arg(id) AND tenant_id = sqlc.arg(tenant_id);
+
+-- name: SetAccountCategory :execrows
+UPDATE accounts SET category = sqlc.arg(category), updated_at = sqlc.arg(updated_at)
+WHERE id = sqlc.arg(id) AND tenant_id = sqlc.arg(tenant_id);
+
+-- name: SetAccountSortOrder :execrows
+UPDATE accounts SET sort_order = sqlc.arg(sort_order), updated_at = sqlc.arg(updated_at)
+WHERE id = sqlc.arg(id) AND tenant_id = sqlc.arg(tenant_id);
 
 -- name: LearnClientProfile :execrows
 -- First observation wins; a pinned or manually set profile never changes with later clients.

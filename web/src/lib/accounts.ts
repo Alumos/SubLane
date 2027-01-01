@@ -43,6 +43,8 @@ export const accountSchema = z.object({
   // Saved limits survive upgrades; keep this range aligned with runtime responses.
   max_concurrency: z.number().int().min(1).max(1000).default(30),
   name: z.string(),
+  category: z.string().default(''),
+  sort_order: z.number().int().nonnegative().default(0),
   group_count: z.number().int().nonnegative().optional(),
   email: z.string(),
   plan: z.string(),
@@ -176,6 +178,22 @@ export function setAccountEnabled(input: { id: string; enabled: boolean }) {
     `/api/accounts/${encodeURIComponent(input.id)}`,
     accountSchema,
     { method: 'PATCH', body: JSON.stringify({ enabled: input.enabled }) },
+  )
+}
+
+export function setAccountCategory(input: { id: string; category: string }) {
+  return request(
+    `/api/accounts/${encodeURIComponent(input.id)}`,
+    accountSchema,
+    { method: 'PATCH', body: JSON.stringify({ category: input.category }) },
+  )
+}
+
+export function reorderAccounts(accountIDs: string[]) {
+  return request(
+    '/api/accounts/order',
+    z.object({ accounts: z.array(accountSchema).max(100) }),
+    { method: 'PUT', body: JSON.stringify({ account_ids: accountIDs }) },
   )
 }
 

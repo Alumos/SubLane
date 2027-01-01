@@ -42,6 +42,8 @@ type Account struct {
 	ID             string `json:"id"`
 	Provider       string `json:"provider"`
 	Name           string `json:"name"`
+	Category       string `json:"category"`
+	SortOrder      int64  `json:"sort_order"`
 	Email          string `json:"email"`
 	Plan           string `json:"plan"`
 	Enabled        bool   `json:"enabled"`
@@ -167,7 +169,7 @@ func (s *Service) List(ctx context.Context) ([]Account, error) {
 	}
 	result := make([]Account, 0, len(rows))
 	for _, row := range rows {
-		account := Account{ID: row.ID, Provider: row.Provider, Name: row.Name, Email: row.Email, Plan: row.Plan, Enabled: row.Enabled, Status: row.Status, ExpiresAt: row.ExpiresAt, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, MaxConcurrency: row.MaxConcurrency, GroupCount: &row.GroupCount}
+		account := Account{ID: row.ID, Provider: row.Provider, Name: row.Name, Category: row.Category, SortOrder: row.SortOrder, Email: row.Email, Plan: row.Plan, Enabled: row.Enabled, Status: row.Status, ExpiresAt: row.ExpiresAt, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, MaxConcurrency: row.MaxConcurrency, GroupCount: &row.GroupCount}
 		if row.ProxyID != nil {
 			account.ProxyID = *row.ProxyID
 		}
@@ -446,26 +448,55 @@ func (s *Service) save(ctx context.Context, name string, credential Credential, 
 }
 
 func (s *Service) SetEnabled(ctx context.Context, id string, enabled bool) (Account, error) {
+	return s.Update(ctx, id, &enabled, nil)
+}
+
+func (s *Service) SetCategory(ctx context.Context, id, category string) (Account, error) {
+	return s.Update(ctx, id, nil, &category)
+}
+
+// Update atomically applies enablement and/or category changes to one account with audit.
+func (s *Service) Update(ctx context.Context, id string, enabled *bool, category *string) (Account, error) {
+	if enabled == nil && category == nil {
+		return Account{}, ErrInput
+	}
+	var normalizedCategory string
+	if category != nil {
+		var err error
+		normalizedCategory, err = NormalizeCategory(*category)
+		if err != nil {
+			return Account{}, err
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	row, err := s.get(ctx, id)
 	if err != nil {
 		return Account{}, err
 	}
-	if enabled && !s.ProviderEnabled(row.Provider) {
+	if enabled != nil && *enabled && !s.ProviderEnabled(row.Provider) {
 		return Account{}, ErrProviderDisabled
 	}
-	row.Enabled = enabled
-	row.UpdatedAt = s.now().Unix()
+	now := s.now().Unix()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Account{}, err
 	}
 	defer tx.Rollback()
 	q := s.queries.WithTx(tx)
-	if err := q.SetAccountEnabled(ctx, db.SetAccountEnabledParams{ID: id, Enabled: enabled, UpdatedAt: row.UpdatedAt}); err != nil {
-		return Account{}, err
+	if enabled != nil {
+		if err := q.SetAccountEnabled(ctx, db.SetAccountEnabledParams{ID: id, Enabled: *enabled, UpdatedAt: now}); err != nil {
+			return Account{}, err
+		}
+		row.Enabled = *enabled
 	}
+	if category != nil {
+		if _, err := q.SetAccountCategory(ctx, db.SetAccountCategoryParams{ID: id, TenantID: s.tenantID, Category: normalizedCategory, UpdatedAt: now}); err != nil {
+			return Account{}, err
+		}
+		row.Category = normalizedCategory
+	}
+	row.UpdatedAt = now
 	if err := audit.Record(ctx, q, "account.update", "account", id); err != nil {
 		return Account{}, err
 	}
@@ -473,6 +504,88 @@ func (s *Service) SetEnabled(ctx context.Context, id string, enabled bool) (Acco
 		return Account{}, err
 	}
 	return s.accountMetadata(row)
+}
+
+// Reorder persists an explicit display order for subscription accounts in this workspace.
+// Any omitted subscription accounts remain after orderedIDs in their existing relative order.
+func (s *Service) Reorder(ctx context.Context, orderedIDs []string) ([]Account, error) {
+	if len(orderedIDs) == 0 || len(orderedIDs) > 100 {
+		return nil, ErrInput
+	}
+	seen := make(map[string]struct{}, len(orderedIDs))
+	for _, id := range orderedIDs {
+		if id == "" {
+			return nil, ErrInput
+		}
+		if _, dup := seen[id]; dup {
+			return nil, ErrInput
+		}
+		seen[id] = struct{}{}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now().Unix()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	q := s.queries.WithTx(tx)
+	rows, err := q.ListAccounts(ctx, s.tenantID)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[string]db.ListAccountsRow, len(rows))
+	existingOrder := make([]string, 0, len(rows))
+	for _, row := range rows {
+		if SubscriptionProvider(row.Provider) {
+			byID[row.ID] = row
+			existingOrder = append(existingOrder, row.ID)
+		}
+	}
+	for _, id := range orderedIDs {
+		if _, ok := byID[id]; !ok {
+			return nil, ErrNotFound
+		}
+	}
+	finalOrder := make([]string, 0, len(existingOrder))
+	finalOrder = append(finalOrder, orderedIDs...)
+	for _, id := range existingOrder {
+		if _, ok := seen[id]; !ok {
+			finalOrder = append(finalOrder, id)
+		}
+	}
+	for i, id := range finalOrder {
+		targetOrder := int64(i + 1)
+		if byID[id].SortOrder == targetOrder {
+			continue
+		}
+		if _, err := q.SetAccountSortOrder(ctx, db.SetAccountSortOrderParams{
+			ID:        id,
+			TenantID:  s.tenantID,
+			SortOrder: targetOrder,
+			UpdatedAt: now,
+		}); err != nil {
+			return nil, err
+		}
+	}
+	if err := audit.Record(ctx, q, "account.reorder", "account", ""); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	all, err := s.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	subscriptions := make([]Account, 0, len(finalOrder))
+	for _, row := range all {
+		if SubscriptionProvider(row.Provider) {
+			subscriptions = append(subscriptions, row)
+		}
+	}
+	return subscriptions, nil
 }
 
 func (s *Service) Delete(ctx context.Context, id string) error {
@@ -534,7 +647,7 @@ func (s *Service) get(ctx context.Context, id string) (db.Account, error) {
 }
 
 func metadata(row db.Account) Account {
-	account := Account{ID: row.ID, Provider: row.Provider, Name: row.Name, Email: row.Email, Plan: row.Plan, Enabled: row.Enabled, Status: row.Status, ExpiresAt: row.ExpiresAt, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, MaxConcurrency: row.MaxConcurrency}
+	account := Account{ID: row.ID, Provider: row.Provider, Name: row.Name, Category: row.Category, SortOrder: row.SortOrder, Email: row.Email, Plan: row.Plan, Enabled: row.Enabled, Status: row.Status, ExpiresAt: row.ExpiresAt, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, MaxConcurrency: row.MaxConcurrency}
 	if row.ProxyID != nil {
 		account.ProxyID = *row.ProxyID
 	}
@@ -559,6 +672,17 @@ func NormalizeName(name string) (string, error) {
 		return "", ErrInput
 	}
 	return name, nil
+}
+
+func NormalizeCategory(category string) (string, error) {
+	category = strings.TrimSpace(category)
+	if category == "" {
+		return "", nil
+	}
+	if !utf8.ValidString(category) || utf8.RuneCountInString(category) > 32 || strings.IndexFunc(category, unicode.IsControl) >= 0 {
+		return "", ErrInput
+	}
+	return category, nil
 }
 
 func (s *Service) Get(ctx context.Context, id string) (Account, error) {

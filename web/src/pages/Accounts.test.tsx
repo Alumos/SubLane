@@ -1046,3 +1046,79 @@ it('keeps existing Ultra subscriptions visible when authorization is disabled', 
       .getAttribute('aria-disabled'),
   ).toBe('true')
 })
+
+it('categorizes, filters, and manually reorders subscription accounts', async () => {
+  let list = [
+    {
+      ...account,
+      id: 'acct-1',
+      name: 'First account',
+      category: '',
+      sort_order: 1,
+    },
+    {
+      ...account,
+      id: 'acct-2',
+      name: 'Second account',
+      category: 'Backup',
+      sort_order: 2,
+    },
+  ]
+  let lastOrder: string[] = []
+  vi.stubGlobal(
+    'fetch',
+    vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      if (url === '/api/auth/state')
+        return Promise.resolve(response(authenticated))
+      if (url === '/api/accounts/acct-1' && init?.method === 'PATCH') {
+        const body = JSON.parse(String(init.body)) as { category?: string }
+        list = list.map((item) =>
+          item.id === 'acct-1'
+            ? { ...item, category: body.category ?? '' }
+            : item,
+        )
+        return Promise.resolve(response(list[0]))
+      }
+      if (url === '/api/accounts/order' && init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body)) as { account_ids: string[] }
+        lastOrder = body.account_ids
+        list = body.account_ids
+          .map((id) => list.find((item) => item.id === id))
+          .filter((item): item is (typeof list)[number] => Boolean(item))
+        return Promise.resolve(response({ accounts: list }))
+      }
+      if (url === '/api/accounts')
+        return Promise.resolve(response({ accounts: list }))
+      return Promise.resolve(response({ accounts: [], server_time: 1 }))
+    }),
+  )
+  open()
+  const user = userEvent.setup()
+  await screen.findByText('First account')
+
+  // Set category via account actions menu.
+  await user.click(
+    screen.getByRole('button', { name: 'Actions for First account' }),
+  )
+  await user.click(screen.getByRole('menuitem', { name: 'Set category' }))
+  const dialog = await screen.findByRole('dialog')
+  await user.type(within(dialog).getByLabelText('Category'), 'Primary')
+  await user.click(
+    within(dialog).getByRole('button', { name: 'Save category' }),
+  )
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+  // Filter by category.
+  await user.click(await screen.findByRole('button', { name: 'Primary (1)' }))
+  expect(screen.getByText('First account')).toBeTruthy()
+  expect(screen.queryByText('Second account')).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'All (2)' }))
+  await screen.findByText('Second account')
+
+  // Enter reorder mode and move Second account up.
+  await user.click(screen.getByRole('button', { name: 'Reorder' }))
+  await user.click(
+    screen.getByRole('button', { name: 'Move Second account up' }),
+  )
+  await waitFor(() => expect(lastOrder).toEqual(['acct-2', 'acct-1']))
+})

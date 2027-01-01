@@ -93,7 +93,7 @@ func (q *Queries) DeleteAccount(ctx context.Context, arg DeleteAccountParams) (i
 }
 
 const getAccount = `-- name: GetAccount :one
-SELECT id, provider, name, account_id, email, "plan", enabled, status, credential, expires_at, created_at, updated_at, max_concurrency, models_snapshot, models_revision, tenant_id, proxy_id, reset_config, reset_revision, reset_next_run_at, reset_time_zone, reset_check_at, usage_revision, client_profile, fingerprint_mode, fingerprint_seed, tls_fingerprint FROM accounts WHERE id = ?1 AND tenant_id = ?2
+SELECT id, provider, name, account_id, email, "plan", enabled, status, credential, expires_at, created_at, updated_at, max_concurrency, models_snapshot, models_revision, tenant_id, proxy_id, reset_config, reset_revision, reset_next_run_at, reset_time_zone, reset_check_at, usage_revision, client_profile, fingerprint_mode, fingerprint_seed, tls_fingerprint, category, sort_order FROM accounts WHERE id = ?1 AND tenant_id = ?2
 `
 
 type GetAccountParams struct {
@@ -132,6 +132,8 @@ func (q *Queries) GetAccount(ctx context.Context, arg GetAccountParams) (Account
 		&i.FingerprintMode,
 		&i.FingerprintSeed,
 		&i.TlsFingerprint,
+		&i.Category,
+		&i.SortOrder,
 	)
 	return i, err
 }
@@ -157,9 +159,10 @@ func (q *Queries) LearnClientProfile(ctx context.Context, arg LearnClientProfile
 }
 
 const listAccounts = `-- name: ListAccounts :many
-SELECT id, provider, name, email, plan, enabled, status, expires_at, created_at, updated_at, max_concurrency, proxy_id,
+SELECT id, provider, name, email, plan, enabled, status, expires_at, created_at, updated_at, max_concurrency, proxy_id, category, sort_order,
  (SELECT count(*) FROM group_accounts ga WHERE ga.account_id=accounts.id) AS group_count
-FROM accounts WHERE tenant_id = ?1 ORDER BY created_at DESC, id DESC LIMIT 100
+FROM accounts WHERE tenant_id = ?1
+ORDER BY CASE WHEN sort_order > 0 THEN 0 ELSE 1 END, sort_order ASC, created_at DESC, id DESC LIMIT 100
 `
 
 type ListAccountsRow struct {
@@ -175,6 +178,8 @@ type ListAccountsRow struct {
 	UpdatedAt      int64
 	MaxConcurrency int64
 	ProxyID        *string
+	Category       string
+	SortOrder      int64
 	GroupCount     int64
 }
 
@@ -200,6 +205,8 @@ func (q *Queries) ListAccounts(ctx context.Context, tenantID int64) ([]ListAccou
 			&i.UpdatedAt,
 			&i.MaxConcurrency,
 			&i.ProxyID,
+			&i.Category,
+			&i.SortOrder,
 			&i.GroupCount,
 		); err != nil {
 			return nil, err
@@ -236,6 +243,31 @@ func (q *Queries) RenameAccount(ctx context.Context, arg RenameAccountParams) er
 	return err
 }
 
+const setAccountCategory = `-- name: SetAccountCategory :execrows
+UPDATE accounts SET category = ?1, updated_at = ?2
+WHERE id = ?3 AND tenant_id = ?4
+`
+
+type SetAccountCategoryParams struct {
+	Category  string
+	UpdatedAt int64
+	ID        string
+	TenantID  int64
+}
+
+func (q *Queries) SetAccountCategory(ctx context.Context, arg SetAccountCategoryParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setAccountCategory,
+		arg.Category,
+		arg.UpdatedAt,
+		arg.ID,
+		arg.TenantID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const setAccountEnabled = `-- name: SetAccountEnabled :exec
 UPDATE accounts SET enabled = ?1, updated_at = ?2,
 models_revision = models_revision + CASE WHEN enabled != ?1 THEN 1 ELSE 0 END
@@ -251,6 +283,31 @@ type SetAccountEnabledParams struct {
 func (q *Queries) SetAccountEnabled(ctx context.Context, arg SetAccountEnabledParams) error {
 	_, err := q.db.ExecContext(ctx, setAccountEnabled, arg.Enabled, arg.UpdatedAt, arg.ID)
 	return err
+}
+
+const setAccountSortOrder = `-- name: SetAccountSortOrder :execrows
+UPDATE accounts SET sort_order = ?1, updated_at = ?2
+WHERE id = ?3 AND tenant_id = ?4
+`
+
+type SetAccountSortOrderParams struct {
+	SortOrder int64
+	UpdatedAt int64
+	ID        string
+	TenantID  int64
+}
+
+func (q *Queries) SetAccountSortOrder(ctx context.Context, arg SetAccountSortOrderParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setAccountSortOrder,
+		arg.SortOrder,
+		arg.UpdatedAt,
+		arg.ID,
+		arg.TenantID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const setAccountStatus = `-- name: SetAccountStatus :exec

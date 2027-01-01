@@ -29,6 +29,13 @@ WHERE id=sqlc.arg(id) AND tenant_id=sqlc.arg(tenant_id);
 -- name: ListGroupAccounts :many
 SELECT account_id FROM group_accounts WHERE group_id=sqlc.arg(group_id) ORDER BY account_id;
 
+-- name: ListGroupResourceKinds :many
+SELECT ga.account_id, a.provider
+FROM group_accounts ga
+JOIN accounts a ON a.id = ga.account_id
+WHERE ga.group_id = sqlc.arg(group_id) AND a.tenant_id = sqlc.arg(tenant_id)
+ORDER BY ga.account_id;
+
 -- name: ClearGroupAccounts :exec
 DELETE FROM group_accounts WHERE group_id=sqlc.arg(group_id);
 
